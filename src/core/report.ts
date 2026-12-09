@@ -108,7 +108,7 @@ export function buildReport(ws: Workspace, opts: ReportOptions): { markdown: str
       if (p) {
         const proj = ws.project(p);
         out.push(`### ${proj?.name ?? p}${proj?.target ? ` _(target ${proj.target})_` : ""}`, "");
-      }
+      } else if (projects.length > 1) out.push("### Other work", "");
       for (const i of group.filter((x) => data.completed.includes(x))) out.push(line(i, " ✓"));
       for (const i of group.filter((x) => !data.completed.includes(x)))
         out.push(line(i, ` — ${i.status}${progress(i)}`));

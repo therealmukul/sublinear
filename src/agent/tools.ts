@@ -258,7 +258,7 @@ export const TOOLS: ToolDef[] = [
       const planned = ws.sort(all.filter((i) => i.cycle === cycle && !ws.isClosed(i)));
       const carried = ws.sort(all.filter((i) => i.cycle && i.cycle < cycle && !ws.isClosed(i)));
       const weekEnd = ymd(cycleEnd(cycle));
-      const dueUnplanned = ws.sort(all.filter((i) => !ws.isClosed(i) && i.due && i.due <= weekEnd && i.cycle !== cycle));
+      const dueUnplanned = ws.sort(all.filter((i) => !ws.isClosed(i) && i.due && i.due <= weekEnd && i.cycle !== cycle && !carried.includes(i)));
       const done = ws.sort(all.filter((i) => i.cycle === cycle && ws.statusType(i.status) === "completed"));
       const block = (title: string, items: Issue[]) => ["", `${title} (${items.length}):`, ...(items.length ? items.map((i) => "  " + issueLine(ws, i)) : ["  none"])];
       return {

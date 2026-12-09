@@ -342,6 +342,8 @@ describe("workstreams, projects and planning", () => {
     expect(weekly).toContain("## Payments");
     expect(weekly).toContain("### Stripe v3 _(target 2027-03-31)_");
     expect(weekly).toContain("## Team");
+    await ws.create({ title: "Pager follow-up", workstream: "payments", status: "In Progress" }, "mukul");
+    expect(buildReport(ws, { since: "7d" }).markdown).toMatch(/### Stripe v3[\s\S]*### Other work\n\n- TL-3 Pager follow-up/);
     expect(buildReport(ws, { since: "7d", workstream: "team" }).markdown).not.toContain("Ship cutover");
   });
 
