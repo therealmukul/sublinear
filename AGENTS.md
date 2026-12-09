@@ -1,5 +1,8 @@
 # Working on Taskline
 
+> **Asked to install Taskline for a user?** Follow the "Agent setup" section of README.md. Everything below is for
+> developing Taskline itself.
+
 Taskline is an Obsidian plugin plus a CLI and MCP server that share one core.
 
 - `src/core/` must stay free of `obsidian` and `node:` imports. Both the plugin and the CLI use it.

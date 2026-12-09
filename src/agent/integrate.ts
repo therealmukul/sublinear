@@ -55,16 +55,8 @@ export function linkRepo(o: LinkOptions): string[] {
   }
 
   if (o.agentsMd) {
-    const file = path.join(repo, "AGENTS.md");
-    const prev = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-    const section = agentsMdSection(o.project);
-    let next: string;
-    if (prev.includes(AGENTS_MD_MARKER)) {
-      const re = new RegExp(`${AGENTS_MD_MARKER}[\\s\\S]*?${AGENTS_MD_MARKER}\\n?`);
-      next = prev.replace(re, section);
-    } else next = (prev ? prev.trimEnd() + "\n\n" : "# Agent instructions\n\n") + section;
-    fs.writeFileSync(file, next);
-    done.push(prev ? "updated AGENTS.md" : "created AGENTS.md");
+    const how = upsertSection(path.join(repo, "AGENTS.md"), agentsMdSection(o.project), "# Agent instructions\n\n");
+    done.push(`${how} AGENTS.md`);
   }
   return done;
 }
@@ -98,4 +90,54 @@ export function cliInstalled(): boolean {
 
 function expandHome(p: string) {
   return p.startsWith("~") ? path.join(os.homedir(), p.slice(1)) : p;
+}
+
+// ───────────────────────────── machine-wide agent setup ─────────────────────────────
+
+export const CLAUDE_SKILL_PATH = path.join(os.homedir(), ".claude", "skills", "taskline", "SKILL.md");
+export const CODEX_AGENTS_PATH = path.join(os.homedir(), ".codex", "AGENTS.md");
+
+function upsertSection(file: string, section: string, header: string): "created" | "updated" {
+  const prev = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  let next: string;
+  if (prev.includes(AGENTS_MD_MARKER)) {
+    next = prev.replace(new RegExp(`${AGENTS_MD_MARKER}[\\s\\S]*?${AGENTS_MD_MARKER}\\n?`), section);
+  } else next = (prev ? prev.trimEnd() + "\n\n" : header) + section;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, next);
+  return prev ? "updated" : "created";
+}
+
+/**
+ * Teach every Claude Code and Codex session on this machine about Taskline,
+ * whatever folder it runs in: a user-level Claude skill and a section in
+ * Codex's global AGENTS.md.
+ */
+export function installGlobalAgentFiles(skill: string): string[] {
+  fs.mkdirSync(path.dirname(CLAUDE_SKILL_PATH), { recursive: true });
+  fs.writeFileSync(CLAUDE_SKILL_PATH, skill);
+  const how = upsertSection(CODEX_AGENTS_PATH, agentsMdSection(), "# Global agent instructions\n\n");
+  return [`Claude Code skill → ${CLAUDE_SKILL_PATH}`, `Codex instructions ${how} → ${CODEX_AGENTS_PATH}`];
+}
+
+export interface McpResult {
+  client: "claude" | "codex";
+  status: "added" | "already registered" | "not installed" | "failed";
+  detail?: string;
+}
+
+/** Register the MCP server with the Claude Code and Codex CLIs (their desktop apps share this config). */
+export function registerMcp(run: (cmd: string, args: string[]) => { status: number | null; output: string }): McpResult[] {
+  const server = ["node", CLI_PATH, "mcp"];
+  const clients: { client: McpResult["client"]; add: string[] }[] = [
+    { client: "claude", add: ["mcp", "add", "taskline", "-s", "user", "--", ...server] },
+    { client: "codex", add: ["mcp", "add", "taskline", "--", ...server] },
+  ];
+  return clients.map(({ client, add }) => {
+    const probe = run(client, ["--version"]);
+    if (probe.status === null || probe.status === 127) return { client, status: "not installed" };
+    if (run(client, ["mcp", "get", "taskline"]).status === 0) return { client, status: "already registered" };
+    const r = run(client, add);
+    return r.status === 0 ? { client, status: "added" } : { client, status: "failed", detail: r.output.trim().split("\n").pop() };
+  });
 }

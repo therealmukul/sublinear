@@ -13,7 +13,8 @@
     "build": "tsc --noEmit && node esbuild.config.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "install-plugin": "node scripts/install-plugin.mjs"
+    "install-plugin": "node scripts/install-plugin.mjs",
+    "setup": "node scripts/setup.mjs"
   },
   "keywords": [
     "obsidian",

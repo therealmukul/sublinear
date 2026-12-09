@@ -2,7 +2,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import SKILL from "../../skills/taskline/SKILL.md";
 import { NodeFs } from "../agent/nodeFs";
-import { linkRepo } from "../agent/integrate";
+import { spawnSync } from "node:child_process";
+import { installCli, installGlobalAgentFiles, linkRepo, registerMcp } from "../agent/integrate";
 import { LINK_FILE, locateWorkspace } from "../agent/locate";
 import { NoWorkspaceError, openSession, type SessionOpts } from "../agent/session";
 import { runTool, TOOLS } from "../agent/tools";
@@ -40,6 +41,10 @@ Plan
   project add <slug> --name <name> [--repo <path>] [--lead <who>]
 
 Setup
+  setup --vault <vault> [--no-mcp] [--no-global]
+                                      one-shot machine setup: create the workspace, install this CLI
+                                      to ~/.taskline + ~/.local/bin, add the Claude skill and Codex
+                                      instructions globally, register the MCP server with claude/codex
   init [--dir <folder>] [--key TL]    create a workspace (normally the Obsidian plugin does this)
   link --dir <workspace> [--project p] [--actor a] [--skill] [--agents-md]
                                       write ${LINK_FILE} here (+ Claude skill, AGENTS.md section)
@@ -57,7 +62,7 @@ interface Parsed {
   multi: Record<string, string[]>;
 }
 
-const BOOL_FLAGS = new Set(["skill", "agents-md", "json", "mine", "all", "claim", "backlog", "force", "complete", "uncheck", "print", "help", "h"]);
+const BOOL_FLAGS = new Set(["no-mcp", "no-global", "skill", "agents-md", "json", "mine", "all", "claim", "backlog", "force", "complete", "uncheck", "print", "help", "h"]);
 const ALIASES: Record<string, string> = { d: "description", desc: "description", p: "priority", s: "status", a: "assignee", l: "label", m: "mine" };
 
 function parseArgs(argv: string[]): Parsed {
@@ -125,6 +130,34 @@ async function main() {
     const ws = new Workspace(new NodeFs(dir));
     const created = await ws.init(str(flags.key) ? { key: str(flags.key)!.toUpperCase() } : {});
     console.log(created ? `Initialised Taskline workspace at ${dir}` : `Workspace already exists at ${dir}`);
+    return;
+  }
+  if (cmd === "setup") {
+    const vault = str(flags.vault);
+    const dir = str(flags.dir) ? path.resolve(str(flags.dir)!) : vault ? path.join(path.resolve(vault), "Taskline") : locateWorkspace()?.dir;
+    if (!dir) throw new TasklineError("Pass --vault <path to your Obsidian vault>");
+    const report: Record<string, unknown> = { workspace: dir };
+    const ws = new Workspace(new NodeFs(dir));
+    report.workspaceCreated = await ws.init();
+    const cli = installCli(fs.readFileSync(__filename, "utf8"), dir);
+    report.cli = cli;
+    if (!flags["no-global"]) report.globalAgentFiles = installGlobalAgentFiles(SKILL);
+    if (!flags["no-mcp"]) {
+      report.mcp = registerMcp((c, a) => {
+        const r = spawnSync(c, a, { encoding: "utf8" });
+        return { status: r.error ? 127 : r.status, output: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+      });
+    }
+    if (json) return void console.log(JSON.stringify(report, null, 2));
+    const lines = [
+      `✓ Workspace ${report.workspaceCreated ? "created" : "found"}: ${dir}`,
+      `✓ CLI installed: ${cli.shim}${cli.onPath ? "" : "  (add ~/.local/bin to PATH)"}`,
+      ...((report.globalAgentFiles as string[] | undefined) ?? []).map((l) => `✓ ${l}`),
+      ...((report.mcp as { client: string; status: string; detail?: string }[] | undefined) ?? []).map(
+        (m) => `${m.status === "failed" ? "✗" : m.status === "not installed" ? "–" : "✓"} MCP ${m.client}: ${m.status}${m.detail ? ` (${m.detail})` : ""}`,
+      ),
+    ];
+    console.log(lines.join("\n"));
     return;
   }
   if (cmd === "link") {
