@@ -4,7 +4,7 @@ import * as path from "node:path";
 import SKILL from "../../skills/taskline/SKILL.md";
 import { NodeFs } from "../agent/nodeFs";
 import { spawnSync } from "node:child_process";
-import { installCli, installGlobalAgentFiles, registerMcp } from "../agent/integrate";
+import { installCli, installGlobalAgentFiles, registerClaudeDesktop, registerMcp, type McpResult } from "../agent/integrate";
 import { locateWorkspace } from "../agent/locate";
 import { NoWorkspaceError, openSession, type SessionOpts } from "../agent/session";
 import { runTool, TOOLS } from "../agent/tools";
@@ -151,6 +151,7 @@ async function main() {
         const r = spawnSync(c, a, { encoding: "utf8" });
         return { status: r.error ? 127 : r.status, output: `${r.stdout ?? ""}${r.stderr ?? ""}` };
       });
+      (report.mcp as McpResult[]).push(registerClaudeDesktop(process.execPath));
     }
     if (json) return void console.log(JSON.stringify(report, null, 2));
     const lines = [

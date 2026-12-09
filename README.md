@@ -68,7 +68,8 @@ least once. Check with `node --version`. If Node is missing, stop and tell the u
    - Restart Obsidian. If Taskline doesn't show up, go to Settings → Community plugins → *Turn on community
      plugins*, then enable **Taskline**.
    - Open it from the ✓ ribbon icon, or with Cmd/Ctrl+P → *Taskline: Open*.
-   - Restart any open Claude Code or Codex sessions so they load the MCP server and the instructions.
+   - Restart any open Claude Code or Codex sessions, and quit and reopen the Claude desktop app, so they load
+     the MCP server and the instructions.
    - What setup changed (listed below).
    - Offer to set up their workstreams and projects now: ask what areas they own and what they're working
      on, then create them with `taskline workstream add` and `taskline project add` (see "Getting started").
@@ -84,6 +85,7 @@ least once. Check with `node --version`. If Node is missing, stop and tell the u
 | `~/.claude/skills/taskline/SKILL.md` | Teaches every Claude Code session where your work lives and how to use it. |
 | `~/.codex/AGENTS.md` | Adds a marked Taskline section so every Codex session knows too. Re-running replaces only that section. |
 | Claude Code and Codex MCP config | Registers the `taskline` MCP server through `claude mcp add -s user` and `codex mcp add`. The desktop apps share this config. |
+| Claude desktop app (regular chat) | Adds `taskline` to `mcpServers` in `claude_desktop_config.json`, keeping everything else in that file. The original is saved once as `claude_desktop_config.json.taskline-backup`. |
 
 To skip parts: `--no-mcp` skips MCP registration, and `--no-global` skips the skill and `AGENTS.md` changes.
 To update later: `git pull && npm install && npm run setup -- --vault "<same path>"`.
@@ -153,7 +155,8 @@ taskline create "Write the cutover plan p1 +stripe-v3-migration due:fri cycle:th
 
 ### With your agents
 
-Ask in plain language. Some things that work well:
+This works in Claude Code, Codex and the regular Claude desktop chat — you can run Taskline entirely from your
+agent and open Obsidian only when you want the visual board. Ask in plain language. Some things that work well:
 
 - *"What's on my plate this week? Anything overdue?"*
 - *"Plan my week. Pull in what's due and what carried over, keep it realistic."*
@@ -261,6 +264,9 @@ Disable Taskline in Obsidian, then:
 rm -rf "<vault>/.obsidian/plugins/taskline" ~/.taskline ~/.local/bin/taskline ~/.config/taskline ~/.claude/skills/taskline
 claude mcp remove taskline -s user; codex mcp remove taskline
 ```
+
+Remove the `taskline` entry under `mcpServers` in the Claude desktop app's `claude_desktop_config.json` (or restore
+`claude_desktop_config.json.taskline-backup` if you haven't changed anything since).
 
 Also delete the section between the `<!-- taskline -->` markers in `~/.codex/AGENTS.md`. Your issues stay in
 `<vault>/Taskline/` until you delete that folder.

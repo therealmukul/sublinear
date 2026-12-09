@@ -70,5 +70,5 @@ Done. Next:
   1. ${obsidianRunning() ? "Restart Obsidian (it is running and won't load the plugin until it restarts)." : "Open the vault in Obsidian."}
      If Taskline doesn't appear: Settings → Community plugins → Turn on community plugins, then enable Taskline.
   2. Click the ✓ "Open Taskline" ribbon icon (or Cmd/Ctrl+P → "Taskline: Open").
-  3. Restart any running Claude Code / Codex sessions so they load the MCP server and instructions,
+  3. Restart running Claude Code / Codex sessions and quit + reopen the Claude desktop app,
      then try: "What's on my plate this week?" or "Set up my workstreams in Taskline."`);

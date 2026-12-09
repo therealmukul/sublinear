@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { registerClaudeDesktop } from "../src/agent/integrate";
 
 /** End-to-end tests against the built binaries (run `npm run build` first). */
 const ROOT = path.resolve(__dirname, "..");
@@ -121,5 +122,23 @@ describe("taskline MCP server", () => {
     // Actor was derived from the MCP client name.
     const created = fs.readdirSync(path.join(wsDir, "issues")).map((f) => fs.readFileSync(path.join(wsDir, "issues", f), "utf8")).find((s) => s.includes("From MCP"))!;
     expect(created).toContain("created_by: agent:claude");
+  });
+});
+
+describe("Claude desktop registration", () => {
+  it("merges into the existing config, backs it up once, and is idempotent", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tl-desktop-"));
+    const file = path.join(dir, "claude_desktop_config.json");
+    fs.writeFileSync(file, JSON.stringify({ preferences: { theme: "dark" }, mcpServers: { other: { command: "x" } } }));
+    expect(registerClaudeDesktop("/abs/node", file).status).toBe("added");
+    const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(cfg.preferences).toEqual({ theme: "dark" });
+    expect(cfg.mcpServers.other).toEqual({ command: "x" });
+    expect(cfg.mcpServers.taskline.command).toBe("/abs/node");
+    expect(cfg.mcpServers.taskline.args.at(-1)).toBe("mcp");
+    expect(JSON.parse(fs.readFileSync(file + ".taskline-backup", "utf8")).mcpServers.taskline).toBeUndefined();
+    expect(registerClaudeDesktop("/abs/node", file).status).toBe("already registered");
+    expect(registerClaudeDesktop("/new/node", file).status).toBe("updated");
+    expect(registerClaudeDesktop("/abs/node", path.join(dir, "missing", "c.json")).status).toBe("not installed");
   });
 });

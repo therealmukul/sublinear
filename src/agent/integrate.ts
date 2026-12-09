@@ -84,8 +84,8 @@ export function installGlobalAgentFiles(skill: string): string[] {
 }
 
 export interface McpResult {
-  client: "claude" | "codex";
-  status: "added" | "already registered" | "not installed" | "failed";
+  client: "claude" | "codex" | "claude-desktop";
+  status: "added" | "updated" | "already registered" | "not installed" | "failed";
   detail?: string;
 }
 
@@ -103,4 +103,39 @@ export function registerMcp(run: (cmd: string, args: string[]) => { status: numb
     const r = run(client, add);
     return r.status === 0 ? { client, status: "added" } : { client, status: "failed", detail: r.output.trim().split("\n").pop() };
   });
+}
+
+/** Where the Claude desktop app (the regular chat) reads its MCP servers. */
+export function claudeDesktopConfigPath(): string {
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Application Support", "Claude", "claude_desktop_config.json");
+  if (process.platform === "win32") return path.join(process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"), "Claude", "claude_desktop_config.json");
+  return path.join(os.homedir(), ".config", "Claude", "claude_desktop_config.json");
+}
+
+/**
+ * Add the MCP server to the Claude desktop app's chat. Unlike the CLIs it has
+ * no `mcp add` command, so merge into its JSON config — keeping every other
+ * key, with a one-time backup. The app launches servers with a minimal PATH
+ * and an arbitrary cwd, so use absolute paths for node and the CLI.
+ */
+export function registerClaudeDesktop(nodePath: string, file = claudeDesktopConfigPath()): McpResult {
+  const client = "claude-desktop" as const;
+  if (!fs.existsSync(path.dirname(file))) return { client, status: "not installed" };
+  let cfg: Record<string, any> = {};
+  if (fs.existsSync(file)) {
+    try {
+      cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (e) {
+      return { client, status: "failed", detail: `can't parse ${file}: ${(e as Error).message}` };
+    }
+  }
+  const entry = { command: nodePath, args: [CLI_PATH, "mcp"] };
+  const prev = cfg.mcpServers?.taskline;
+  if (prev && JSON.stringify(prev) === JSON.stringify(entry)) return { client, status: "already registered" };
+  if (fs.existsSync(file) && !fs.existsSync(file + ".taskline-backup")) fs.copyFileSync(file, file + ".taskline-backup");
+  cfg.mcpServers = { ...(cfg.mcpServers ?? {}), taskline: entry };
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  return { client, status: prev ? "updated" as McpResult["status"] : "added" };
 }
