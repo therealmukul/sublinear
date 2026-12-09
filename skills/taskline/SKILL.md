@@ -1,70 +1,90 @@
 ---
 name: taskline
-description: Use the Taskline issue tracker (a Linear-style tracker stored as markdown in the user's Obsidian vault) to find, claim, work on, and report back on issues. Use whenever the user mentions a Taskline issue id (like TL-12), says "pick up the next issue", "what should I work on", "file a ticket/issue", "update the issue", or asks you to work through the backlog.
+description: Use Taskline, the user's personal work manager (all their tasks across workstreams and projects, stored as markdown in their Obsidian vault). Use whenever the user asks what's on their plate, what to work on, about their week, deadlines or priorities; asks to capture/track/plan/reschedule a task; wants a standup, status update or weekly report; mentions a Taskline id like TL-12; or asks you to do one of their tasks.
 ---
 
 # Taskline
 
-Taskline is the issue tracker this team shares between humans and coding agents.
-Issues are markdown files in an Obsidian vault; you interact through the
-`taskline` CLI (or the `taskline_*` MCP tools if they are connected — same
-behaviour, same names).
+Taskline is where the user tracks **all** their work as a developer — across
+several workstreams and projects at once. It lives in their Obsidian vault as
+markdown; you use the `taskline_*` MCP tools or the `taskline` CLI (same
+behaviour, same names). The user sees every change live in Obsidian.
 
-Your identity in activity logs is detected automatically (`agent:claude`).
-Humans watch the board live in Obsidian, so keep the issue state truthful.
+## How their work is organised
 
-## The loop
+- **Workstream** — an ongoing area of responsibility, no end date
+  ("Payments platform", "On-call", "Hiring", "Team & process").
+- **Project** — a finite effort with a target date, usually inside a
+  workstream ("Migrate billing to Stripe v3").
+- **Issue** — a unit of work. Filed under a project or directly under a
+  workstream. Can be planned into a **week** (cycle, e.g. `2026-W50`) and
+  have a **due date**. Has a status: Backlog → Todo → In Progress → In Review → Done.
+
+Run `taskline projects` before filing anything so you use real slugs. If
+something clearly belongs to a new project or workstream, ask before creating one.
+
+## Common requests
 
 ```bash
-taskline status                 # orient: counts, live claims, what's assigned to you
-taskline inbox                  # unanswered comments/review feedback for you — handle these first
-taskline next --claim           # take the top unblocked Todo issue (or: taskline claim TL-12)
-taskline context TL-12          # FULL brief: description, acceptance criteria, linked notes, comments
-# ...do the work on the branch it gives you...
-taskline note TL-12 "migrations done, starting API"   # short progress notes
-taskline check TL-12 2          # tick acceptance criterion #2
-taskline heartbeat TL-12        # renew your claim on long tasks (lease ≈ 30 min)
-taskline done TL-12 --summary "what changed, how verified" --pr <url>
+# "What's on my plate?" / "What should I focus on?"
+taskline status                    # this week, due within 3 days / overdue, inbox
+taskline ls --due-before fri       # anything due by Friday
+taskline ls --ws payments          # one workstream
+
+# "Add a task…" — capture with project, due date and week when you know them
+taskline create "Review Priya's RFC p2 +payments due:thu cycle:this" -d "Link: https://…"
+taskline create "Fix flaky deploy check" --project ci-hardening --due +3d --link https://github.com/…
+
+# "Plan my week" / "push that to next week"
+taskline week                      # planned, carried over, due-but-unplanned, done
+taskline plan TL-4 TL-9 --cycle this
+taskline plan TL-12 --cycle next --due "next wed"
+
+# "Write my standup" / "weekly update for my manager"
+taskline report --standup          # done / doing / next / blocked since yesterday
+taskline report --since 7d         # grouped by workstream → project
+taskline report --since 7d --ws payments
 ```
 
-`done` posts your summary, records the PR, releases the claim and moves the
-issue to **In Review**. A human moves it to Done. Only pass `--complete` if
-the human said to close it directly.
+Dates are forgiving: `today tomorrow fri "next mon" +3d +2w eow eom 12/15 2026-12-15`.
+Weeks: `this next last +2 2026-W50`. Quick-add tokens work in titles:
+`p1 #label @claude +project due:fri cycle:this ^TL-3 !TL-9`.
+
+**Planning a week well:** start from `taskline week` and `taskline status`. Pull
+in overdue and due-this-week items first, then carry-over, then priority. Keep it
+realistic (roughly 5–10 items), tell the user what you planned and what you left
+out, and don't move items they planned themselves without saying so.
+
+**Reports:** `taskline report` gives you an accurate markdown draft. Tighten the
+wording, keep the issue ids, and don't invent progress that isn't in the tracker.
+
+## Doing a task yourself
+
+When the user asks you to do one of their tasks (draft a doc, research
+something, prepare notes, write a script):
+
+```bash
+taskline context TL-12          # full brief: project background, linked [[notes]], comments
+taskline claim TL-12            # lease (~30 min) so other agents skip it; moves to In Progress
+taskline note TL-12 "outline done, drafting section 2"
+taskline check TL-12 2          # tick checklist item 2
+taskline heartbeat TL-12        # on long tasks
+taskline done TL-12 --summary "Drafted [[Stripe v3 rollout plan]]; open questions at the bottom"
+```
+
+- Put written output in a vault note and `[[link]]` it in the summary, or attach
+  URLs with `--link`.
+- `done` moves the issue to **In Review** for the user. Use `--complete` only
+  when they said to close it.
+- If you're blocked or need a decision: `taskline comment TL-12 "question…"` and stop.
+- Found more work? `taskline create "…" --parent TL-12` rather than expanding scope.
+- `taskline inbox` shows comments waiting for you; `taskline next --claim` picks the
+  best task the user delegated to you (`assignee: agent:<you>`).
 
 ## Rules
 
-- **Always `claim` before working.** It prevents two agents doing the same issue.
-  If claim fails because another agent holds it, pick something else.
-- **Read `context` before coding.** Linked `[[notes]]` in the vault are inlined
-  there — specs, designs and decisions live in them.
-- **Questions → comment, then stop.** `taskline comment TL-12 "Should X or Y?"`
-  The human answers on the issue; you'll see it in `taskline inbox`.
-- **Don't scope-creep.** Found a bug or follow-up? File it:
-  `taskline create "Handle expired tokens p2 #bug" --parent TL-12`
-- **Blocked?** `taskline release TL-12 --status todo` and comment why.
-- Use `--json` on any command when you need structured output.
-
-## Creating good issues
-
-```bash
-taskline create "Add rate limiting to /api/login p1 #security +web-app" \
-  -d "Why: brute force risk.
-
-- [ ] 5 attempts / minute / IP
-- [ ] 429 with Retry-After
-- [ ] tests"
-```
-
-Quick-add tokens in titles: `p0-p4` priority (1 = urgent), `#label`,
-`@assignee` (`@claude` → `agent:claude`), `+project`, `^TL-3` parent,
-`!TL-9` blocked by, `~3` estimate, `>status`.
-
-## Reference
-
-| Command | Purpose |
-| --- | --- |
-| `taskline ls [--mine] [--status todo] [--label bug] [text]` | list open issues |
-| `taskline show TL-12` | fields + description + comments |
-| `taskline update TL-12 --status review --priority 2 --add-label x --pr url` | edit fields |
-| `taskline release TL-12 [--status todo]` | give up a claim |
-| `taskline projects` | projects and their repo paths |
+- File every new issue under the right project or workstream; ask if unsure.
+- Don't mark someone else's issue Done, and don't delete files under `Taskline/`.
+- Prefer the CLI/MCP over editing the markdown by hand. If you do edit by hand,
+  keep the YAML frontmatter valid.
+- Add `--json` to any command for structured output.

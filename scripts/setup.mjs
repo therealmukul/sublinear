@@ -59,7 +59,7 @@ if (!flag("--skip-build")) {
 step(`Installing the Obsidian plugin into ${vault}`);
 console.log(`✓ Plugin → ${installPlugin(vault, { enable: true })} (enabled)`);
 
-step("Setting up the workspace and coding agents");
+step("Setting up the workspace and AI agents");
 const cliArgs = ["setup", "--vault", vault];
 if (flag("--no-mcp")) cliArgs.push("--no-mcp");
 if (flag("--no-global")) cliArgs.push("--no-global");
@@ -71,4 +71,4 @@ Done. Next:
      If Taskline doesn't appear: Settings → Community plugins → Turn on community plugins, then enable Taskline.
   2. Click the ✓ "Open Taskline" ribbon icon (or Cmd/Ctrl+P → "Taskline: Open").
   3. Restart any running Claude Code / Codex sessions so they load the MCP server and instructions,
-     then try: "Create a Taskline issue to test the setup, then pick up the next issue and work on it."`);
+     then try: "What's on my plate this week?" or "Set up my workstreams in Taskline."`);

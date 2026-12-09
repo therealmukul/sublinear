@@ -1,13 +1,14 @@
+import * as fs from "fs";
 import { Modal, Notice, Setting } from "obsidian";
 import SKILL from "../../../skills/taskline/SKILL.md";
-import { cliInstalled, CLI_PATH, installCli, linkRepo } from "../../agent/integrate";
+import { CLAUDE_SKILL_PATH, cliInstalled, CLI_PATH, CODEX_AGENTS_PATH, installCli, installGlobalAgentFiles } from "../../agent/integrate";
 import type TasklinePlugin from "../main";
 import { CLI_SOURCE } from "../cliSource";
 
 /**
- * "Connect agents" — the one-stop setup for making a vault's tracker usable
- * by Claude Code, Codex, Cursor & co: install the CLI, register the MCP
- * server, and link code repos (link file + skill + AGENTS.md section).
+ * "Connect AI agents" — make the tracker usable by Claude Code / Codex from
+ * anywhere on this machine: install the CLI, teach the agents about it, and
+ * register the MCP server. (`npm run setup` does all of this in one go.)
  */
 export class AgentSetupModal extends Modal {
   constructor(private plugin: TasklinePlugin) {
@@ -22,20 +23,19 @@ export class AgentSetupModal extends Modal {
   private render() {
     const { contentEl } = this;
     contentEl.empty();
-    this.titleEl.setText("Connect coding agents");
+    this.titleEl.setText("Connect AI agents");
     const wsDir = this.plugin.workspaceAbsPath();
 
     contentEl.createEl("p", {
       cls: "tl-muted",
-      text: "Agents read and update issues through the taskline CLI or its MCP server. Both work directly on the markdown files in your vault, so Obsidian doesn't even need to be open.",
+      text: "Claude Code and Codex can plan your week, capture tasks, write standups and do tasks for you. They work on the markdown files directly, so Obsidian doesn't need to be open.",
     });
 
-    // 1 — CLI
     contentEl.createEl("h4", { text: "1 · Install the taskline command" });
     const installed = cliInstalled();
     new Setting(contentEl)
       .setName(installed ? "Installed ✓" : "Not installed")
-      .setDesc(`Writes ${CLI_PATH}, a shim at ~/.local/bin/taskline, and sets this vault as the default workspace.`)
+      .setDesc(`Writes ${CLI_PATH}, a shim at ~/.local/bin/taskline, and makes this vault the default workspace.`)
       .addButton((b) =>
         b
           .setButtonText(installed ? "Reinstall / update" : "Install")
@@ -51,8 +51,24 @@ export class AgentSetupModal extends Modal {
           }),
       );
 
-    // 2 — MCP
-    contentEl.createEl("h4", { text: "2 · Register the MCP server (optional)" });
+    contentEl.createEl("h4", { text: "2 · Teach your agents about Taskline" });
+    const taught = fs.existsSync(CLAUDE_SKILL_PATH);
+    new Setting(contentEl)
+      .setName(taught ? "Installed ✓" : "Not installed")
+      .setDesc(`Claude Code skill at ${CLAUDE_SKILL_PATH} and a section in ${CODEX_AGENTS_PATH}, so every session knows where your work lives.`)
+      .addButton((b) =>
+        b.setButtonText(taught ? "Update" : "Install").onClick(() => {
+          try {
+            new Notice(installGlobalAgentFiles(SKILL).join("\n"), 8000);
+            this.render();
+          } catch (e) {
+            new Notice(`Failed: ${(e as Error).message}`);
+          }
+        }),
+      );
+
+    contentEl.createEl("h4", { text: "3 · Register the MCP server" });
+    contentEl.createEl("p", { cls: "tl-muted", text: "Run once in a terminal. The Claude and Codex desktop apps share this config." });
     const mcp = `node ${CLI_PATH} mcp`;
     this.codeRow(contentEl, "Claude Code", `claude mcp add taskline -s user -- ${mcp}`);
     this.codeRow(contentEl, "Codex", `codex mcp add taskline -- ${mcp}`);
@@ -62,51 +78,10 @@ export class AgentSetupModal extends Modal {
       JSON.stringify({ mcpServers: { taskline: { command: "node", args: [CLI_PATH, "mcp"] } } }, null, 2),
     );
 
-    // 3 — link a repo
-    contentEl.createEl("h4", { text: "3 · Link a code repository" });
-    contentEl.createEl("p", {
-      cls: "tl-muted",
-      text: "Agents started in the repo then find this workspace automatically and default to its project.",
-    });
-    let repo = "";
-    let project = "";
-    let skill = true;
-    let agentsMd = true;
-    new Setting(contentEl).setName("Repository path").addText((t) => t.setPlaceholder("~/projects/repos/my-app").onChange((v) => (repo = v.trim())));
-    new Setting(contentEl).setName("Project").setDesc("Issues created from this repo land in this project.").addDropdown((d) => {
-      d.addOption("", "— none / create from folder name —");
-      for (const p of this.plugin.ws.allProjects()) d.addOption(p.slug, p.name);
-      d.onChange((v) => (project = v));
-    });
-    new Setting(contentEl).setName("Install Claude Code skill").setDesc(".claude/skills/taskline/SKILL.md").addToggle((t) => t.setValue(true).onChange((v) => (skill = v)));
-    new Setting(contentEl).setName("Add AGENTS.md section").setDesc("Read by Codex, Cursor, Amp, Claude (via @AGENTS.md) and others.").addToggle((t) => t.setValue(true).onChange((v) => (agentsMd = v)));
-    new Setting(contentEl).addButton((b) =>
-      b.setButtonText("Link repository").setCta().onClick(async () => {
-        if (!repo) return new Notice("Enter a repository path");
-        try {
-          let slug = project;
-          if (!slug) {
-            const name = repo.replace(/\/+$/, "").split("/").pop()!;
-            slug = name.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
-            if (!this.plugin.ws.project(slug))
-              await this.plugin.ws.saveProject({ slug, name, status: "active", repo: this.plugin.expandHome(repo), description: "" });
-          } else {
-            const p = this.plugin.ws.project(slug)!;
-            if (!p.repo) await this.plugin.ws.saveProject({ ...p, repo: this.plugin.expandHome(repo) });
-          }
-          const done = linkRepo({ repo, workspaceDir: wsDir, project: slug, skill: skill ? SKILL : undefined, agentsMd });
-          new Notice(`Linked ${repo}: ${done.join(", ")}`, 8000);
-          this.plugin.changed();
-          this.render();
-        } catch (e) {
-          new Notice(`Link failed: ${(e as Error).message}`);
-        }
-      }),
-    );
-
-    contentEl.createEl("h4", { text: "Try it" });
-    this.codeRow(contentEl, "In a linked repo", `taskline status\ntaskline next --claim`);
-    this.codeRow(contentEl, "Or just ask your agent", `Pick up the next Taskline issue and work on it.`);
+    contentEl.createEl("h4", { text: "Try asking your agent" });
+    this.codeRow(contentEl, "Plan", "What's on my plate this week? Plan the rest of it — anything overdue first.");
+    this.codeRow(contentEl, "Capture", "Add a task to review Priya's design doc by Thursday under the Payments workstream.");
+    this.codeRow(contentEl, "Report", "Write my standup from Taskline.");
   }
 
   private codeRow(parent: HTMLElement, label: string, code: string) {

@@ -1,4 +1,5 @@
 import { ItemView, Menu, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
+import { cycleLabel, daysUntil, dueLabel, parseDue, shiftCycle, ymd } from "../../core/dates";
 import { PRIORITY_LABELS, type Issue, type Priority } from "../../core/types";
 import type TasklinePlugin from "../main";
 import { IssueDetail } from "./detail";
@@ -7,9 +8,11 @@ import { assigneeMenu, labelMenu, priorityMenu, PromptModal, statusMenu } from "
 
 export const VIEW_TYPE = "taskline-view";
 
-type Scope = "inbox" | "my" | "active" | "backlog" | "all" | "agents" | "review" | `project:${string}`;
+type Scope =
+  | "inbox" | "today" | "week" | "upcoming" | "active" | "backlog" | "all" | "agents" | "review"
+  | `project:${string}` | `ws:${string}`;
 type Layout = "list" | "board";
-type GroupBy = "status" | "priority" | "assignee" | "project" | "none";
+type GroupBy = "status" | "priority" | "assignee" | "workstream" | "project" | "due" | "none";
 
 interface ViewState {
   scope: Scope;
@@ -17,11 +20,13 @@ interface ViewState {
   groupBy: GroupBy;
   showClosed: boolean;
   navCollapsed: boolean;
+  /** Week shown in the "This week" scope, relative to the current one. */
+  weekOffset: number;
   selected?: string;
 }
 
 export class TasklineView extends ItemView {
-  state: ViewState = { scope: "active", layout: "list", groupBy: "status", showClosed: false, navCollapsed: false };
+  state: ViewState = { scope: "week", layout: "list", groupBy: "status", showClosed: false, navCollapsed: false, weekOffset: 0 };
   private filter = "";
   private collapsed = new Set<string>();
   private rows: Issue[] = [];
@@ -97,6 +102,7 @@ export class TasklineView extends ItemView {
   }
 
   setScope(scope: Scope) {
+    if (scope === "week" && this.state.scope !== "week") this.state.weekOffset = 0;
     this.state.scope = scope;
     this.state.selected = undefined;
     this.render();
@@ -136,7 +142,7 @@ export class TasklineView extends ItemView {
     setIcon(box.createDiv({ cls: "tl-onboarding-icon" }), "list-todo");
     box.createEl("h2", { text: "Welcome to Taskline" });
     box.createEl("p", {
-      text: `Linear-style issue tracking for you and your coding agents. Issues are markdown files in "${this.plugin.settings.folder}/" — agents work on them through the taskline CLI or MCP server.`,
+      text: `Track all your work across workstreams and projects — planned by week, with due dates, standups and status reports. Everything is markdown in "${this.plugin.settings.folder}/", and your AI agents (Claude, Codex) can read, plan and update it with you.`,
     });
     const b = box.createEl("button", { cls: "mod-cta", text: "Create workspace" });
     b.onclick = async () => {
@@ -160,37 +166,61 @@ export class TasklineView extends ItemView {
     setIcon(newBtn, "square-pen");
     newBtn.onclick = () => this.plugin.openCreate(this.defaultsForScope());
 
-    const item = (scope: Scope, icon: string, label: string, count?: number, accent = false) => {
-      const el = nav.createDiv({ cls: "tl-nav-item" + (this.state.scope === scope ? " is-active" : "") });
+    const item = (scope: Scope, icon: string, label: string, count?: number, accent = false, nested = false) => {
+      const el = nav.createDiv({ cls: "tl-nav-item" + (this.state.scope === scope ? " is-active" : "") + (nested ? " is-nested" : "") });
       setIcon(el.createSpan({ cls: "tl-nav-icon" }), icon);
       el.createSpan({ cls: "tl-nav-label", text: label });
       if (count) el.createSpan({ cls: "tl-nav-count" + (accent ? " is-accent" : ""), text: String(count) });
       el.onclick = () => this.setScope(scope);
     };
     const stats = ws.stats();
+    const today = ymd(ws.now());
+    const open = ["backlog", "unstarted", "started", "review"] as const;
     item("inbox", "inbox", "Inbox", this.humanInbox().length, true);
-    item("my", "circle-user", "My issues", ws.query({ assignee: [this.plugin.me], statusType: ["unstarted", "started", "review"] }).length);
-    item("agents", "bot", "Agents", stats.agentsActive, stats.agentsActive > 0);
-    item("review", "git-pull-request", "Review", stats.review, stats.review > 0);
-    nav.createDiv({ cls: "tl-nav-section", text: "Issues" });
+    const dueToday = this.todayIssues().length;
+    item("today", "sun", "Today", dueToday, ws.query({ statusType: [...open], dueBefore: today }).some((i) => i.due! < today));
+    item("week", "calendar-range", "This week", ws.query({ cycle: "this", statusType: [...open] }).length);
+    item("upcoming", "calendar-clock", "Upcoming", this.upcomingIssues().length);
+
+    nav.createDiv({ cls: "tl-nav-section", text: "Work" });
     item("active", "zap", "Active", stats.unstarted + stats.started + stats.review);
     item("backlog", "archive", "Backlog", stats.backlog);
     item("all", "layers", "All issues");
 
+    nav.createDiv({ cls: "tl-nav-section", text: "Agents" });
+    item("agents", "bot", "Agent activity", stats.agentsActive, stats.agentsActive > 0);
+    item("review", "eye", "Review", stats.review, stats.review > 0);
+
     const ph = nav.createDiv({ cls: "tl-nav-section tl-nav-section-row" });
-    ph.createSpan({ text: "Projects" });
-    const addP = ph.createSpan({ cls: "tl-nav-add", attr: { "aria-label": "New project" } });
-    setIcon(addP, "plus");
-    addP.onclick = () => this.plugin.newProject();
-    for (const p of ws.allProjects()) {
-      const s = ws.stats({ project: p.slug });
-      item(`project:${p.slug}`, "folder-kanban", p.name, s.unstarted + s.started + s.review);
+    ph.createSpan({ text: "Workstreams" });
+    const addW = ph.createSpan({ cls: "tl-nav-add", attr: { "aria-label": "New workstream or project" } });
+    setIcon(addW, "plus");
+    addW.onclick = (e) => {
+      const m = new Menu();
+      m.addItem((i) => i.setTitle("New workstream").setIcon("waypoints").onClick(() => this.plugin.newWorkstream()));
+      m.addItem((i) => i.setTitle("New project").setIcon("folder-kanban").onClick(() => this.plugin.newProject()));
+      m.showAtMouseEvent(e);
+    };
+    const openCount = (f: { project?: string; workstream?: string }) => {
+      const c = ws.stats(f);
+      return c.unstarted + c.started + c.review;
+    };
+    const live = (st: string) => ["active", "planned"].includes(st);
+    for (const w of ws.allWorkstreams().filter((x) => x.status === "active")) {
+      item(`ws:${w.slug}`, "waypoints", w.name, openCount({ workstream: w.slug }));
+      for (const p of ws.projectsIn(w.slug).filter((x) => live(x.status)))
+        item(`project:${p.slug}`, "folder-kanban", p.name, openCount({ project: p.slug }), false, true);
+    }
+    const loose = ws.allProjects().filter((p) => live(p.status) && (!p.workstream || !ws.workstream(p.workstream)));
+    if (loose.length) {
+      nav.createDiv({ cls: "tl-nav-section", text: "Projects" });
+      for (const p of loose) item(`project:${p.slug}`, "folder-kanban", p.name, openCount({ project: p.slug }));
     }
 
     nav.createDiv({ cls: "tl-spacer-v" });
     const foot = nav.createDiv({ cls: "tl-nav-item tl-nav-foot" });
     setIcon(foot.createSpan({ cls: "tl-nav-icon" }), "plug");
-    foot.createSpan({ cls: "tl-nav-label", text: "Connect agents" });
+    foot.createSpan({ cls: "tl-nav-label", text: "Connect AI agents" });
     foot.onclick = () => this.plugin.openAgentSetup();
   }
 
@@ -208,11 +238,33 @@ export class TasklineView extends ItemView {
     );
   }
 
-  private defaultsForScope() {
+  /** In progress, due today or overdue. */
+  private todayIssues(): Issue[] {
+    const ws = this.plugin.ws;
+    const today = ymd(ws.now());
+    return ws.sort(
+      ws.all().filter((i) => !ws.isClosed(i) && ((i.due && i.due <= today) || ws.statusType(i.status) === "started")),
+    );
+  }
+
+  /** Everything open with a due date in the next 14 days (incl. overdue). */
+  private upcomingIssues(): Issue[] {
+    const ws = this.plugin.ws;
+    const horizon = parseDue("+14d", ws.now());
+    return ws.all().filter((i) => !ws.isClosed(i) && i.due && i.due <= horizon).sort((a, b) => a.due!.localeCompare(b.due!));
+  }
+
+  private shownCycle(): string {
+    return shiftCycle(this.plugin.ws.currentCycle(), this.state.weekOffset);
+  }
+
+  private defaultsForScope(): Record<string, string> {
     const s = this.state.scope;
     if (s.startsWith("project:")) return { project: s.slice(8) };
+    if (s.startsWith("ws:")) return { workstream: s.slice(3) };
     if (s === "backlog") return { status: this.plugin.ws.firstStatusOfType("backlog") };
-    if (s === "my") return { assignee: this.plugin.me };
+    if (s === "week") return { cycle: this.shownCycle() };
+    if (s === "today") return { due: ymd(this.plugin.ws.now()) };
     return {};
   }
 
@@ -221,7 +273,14 @@ export class TasklineView extends ItemView {
   private scopeTitle(): string {
     const s = this.state.scope;
     if (s.startsWith("project:")) return this.plugin.ws.project(s.slice(8))?.name ?? s.slice(8);
-    return { inbox: "Inbox", my: "My issues", active: "Active", backlog: "Backlog", all: "All issues", agents: "Agents", review: "Review" }[s as string] ?? s;
+    if (s.startsWith("ws:")) return this.plugin.ws.workstream(s.slice(3))?.name ?? s.slice(3);
+    if (s === "week") {
+      const o = this.state.weekOffset;
+      return o === 0 ? "This week" : o === 1 ? "Next week" : o === -1 ? "Last week" : cycleLabel(this.shownCycle());
+    }
+    return (
+      { inbox: "Inbox", today: "Today", upcoming: "Upcoming", active: "Active", backlog: "Backlog", all: "All issues", agents: "Agent activity", review: "Review" } as Record<string, string>
+    )[s] ?? s;
   }
 
   private scopedIssues(): Issue[] {
@@ -230,11 +289,15 @@ export class TasklineView extends ItemView {
     const open = ["backlog", "unstarted", "started", "review"] as const;
     let list: Issue[];
     if (s === "inbox") list = this.humanInbox();
-    else if (s === "my") list = ws.query({ assignee: [this.plugin.me], statusType: this.state.showClosed ? undefined : [...open] });
+    else if (s === "today") list = this.todayIssues();
+    else if (s === "upcoming") list = this.upcomingIssues();
+    else if (s === "week")
+      list = ws.query({ cycle: this.shownCycle(), statusType: this.state.showClosed ? undefined : [...open] });
     else if (s === "active") list = ws.query({ statusType: ["unstarted", "started", "review", ...(this.state.showClosed ? (["completed"] as const) : [])] });
     else if (s === "backlog") list = ws.query({ statusType: ["backlog"] });
     else if (s === "review") list = ws.query({ statusType: ["review"] });
     else if (s.startsWith("project:")) list = ws.query({ project: s.slice(8), statusType: this.state.showClosed ? undefined : [...open] });
+    else if (s.startsWith("ws:")) list = ws.query({ workstream: s.slice(3), statusType: this.state.showClosed ? undefined : [...open] });
     else list = ws.query({ statusType: this.state.showClosed ? undefined : [...open] });
     if (this.filter.trim()) {
       const words = this.filter.toLowerCase().split(/\s+/).filter(Boolean);
@@ -257,6 +320,18 @@ export class TasklineView extends ItemView {
     setIcon(tog, "panel-left");
     tog.onclick = () => ((this.state.navCollapsed = !this.state.navCollapsed), this.render());
     head.createEl("h3", { cls: "tl-header-title", text: this.scopeTitle() });
+    if (this.state.scope === "week") {
+      const wk = head.createDiv({ cls: "tl-week-nav" });
+      const btn = (icon: string, label: string, d: number) => {
+        const b = wk.createEl("button", { cls: "tl-icon-btn clickable-icon", attr: { "aria-label": label } });
+        setIcon(b, icon);
+        b.onclick = () => ((this.state.weekOffset = d === 0 ? 0 : this.state.weekOffset + d), this.render());
+      };
+      btn("chevron-left", "Previous week", -1);
+      wk.createSpan({ cls: "tl-muted tl-week-label", text: `${cycleLabel(this.shownCycle())} · ${this.shownCycle()}` });
+      btn("chevron-right", "Next week", 1);
+      if (this.state.weekOffset !== 0) btn("calendar-check", "Back to this week", 0);
+    }
 
     const isIssueScope = this.state.scope !== "agents";
     if (isIssueScope) {
@@ -302,21 +377,31 @@ export class TasklineView extends ItemView {
   private fillContent(content: HTMLElement) {
     if (this.state.scope === "agents") return this.renderAgents(content);
     if (this.state.scope.startsWith("project:")) this.renderProjectHeader(content, this.state.scope.slice(8));
+    if (this.state.scope.startsWith("ws:")) this.renderWorkstreamHeader(content, this.state.scope.slice(3));
+    if (this.state.scope === "week") this.renderWeekHeader(content);
     const issues = this.scopedIssues();
     this.rows = [];
     if (!issues.length) {
       const e = content.createDiv({ cls: "tl-empty" });
-      e.createDiv({ text: this.state.scope === "inbox" ? "Inbox zero. Nothing needs you right now." : "No issues here." });
-      if (this.state.scope !== "inbox") e.createDiv({ cls: "tl-muted", text: "Press C to create one." });
+      const empty: Record<string, [string, string]> = {
+        inbox: ["Inbox zero. Nothing needs you right now.", ""],
+        today: ["Nothing due today and nothing in progress.", "Plan your week, or press C to add a task."],
+        week: ["Nothing planned for this week yet.", "Right-click issues → Plan for this week, press W on a selected issue, or ask your agent to plan the week."],
+        upcoming: ["No due dates in the next two weeks.", "Add one with due:fri when creating, or press U on an issue."],
+      };
+      const [a, b] = empty[this.state.scope] ?? ["No issues here.", "Press C to create one."];
+      e.createDiv({ text: a });
+      if (b) e.createDiv({ cls: "tl-muted", text: b });
       return;
     }
+    if (this.state.scope === "upcoming" && this.state.layout === "list") return this.renderUpcoming(content, issues);
     if (this.state.layout === "board") this.renderBoard(content, issues);
     else this.renderList(content, issues);
   }
 
   private displayMenu(e: MouseEvent) {
     const m = new Menu();
-    for (const g of ["status", "priority", "assignee", "project", "none"] as GroupBy[])
+    for (const g of ["status", "priority", "workstream", "project", "due", "assignee", "none"] as GroupBy[])
       m.addItem((i) =>
         i.setTitle(`Group by ${g}`).setChecked(this.state.groupBy === g).setSection("group").onClick(() => ((this.state.groupBy = g), this.render())),
       );
@@ -341,11 +426,27 @@ export class TasklineView extends ItemView {
       return ([1, 2, 3, 4, 0] as Priority[])
         .map((p) => ({ key: `p${p}`, label: PRIORITY_LABELS[p], render: (el: HTMLElement) => void priorityIcon(el, p), items: issues.filter((i) => i.priority === p) }))
         .filter((g) => g.items.length);
-    const keyOf = (i: Issue) => (by === "assignee" ? i.assignee ?? "" : i.project ?? "");
+    if (by === "due") {
+      const now = ws.now();
+      const bucket = (i: Issue) => {
+        if (!i.due) return 5;
+        const n = daysUntil(i.due, now);
+        return n < 0 ? 0 : n === 0 ? 1 : n <= 7 ? 2 : n <= 31 ? 3 : 4;
+      };
+      return ["Overdue", "Today", "Next 7 days", "Later this month", "Later", "No due date"]
+        .map((label, b) => ({ key: `due${b}`, label, items: issues.filter((i) => bucket(i) === b) }))
+        .filter((g) => g.items.length);
+    }
+    const keyOf = (i: Issue) => (by === "assignee" ? i.assignee ?? "" : by === "workstream" ? ws.workstreamOf(i) ?? "" : i.project ?? "");
     const keys = [...new Set(issues.map(keyOf))].sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)));
     return keys.map((k) => ({
       key: k,
-      label: by === "assignee" ? displayName(k || undefined) : k ? ws.project(k)?.name ?? k : "No project",
+      label:
+        by === "assignee"
+          ? displayName(k || undefined)
+          : by === "workstream"
+            ? k ? ws.workstream(k)?.name ?? k : "No workstream"
+            : k ? ws.project(k)?.name ?? k : "No project",
       render: by === "assignee" ? (el: HTMLElement) => void avatar(el, k || undefined, { size: 16 }) : undefined,
       items: issues.filter((i) => keyOf(i) === k),
     }));
@@ -412,14 +513,16 @@ export class TasklineView extends ItemView {
       setIcon(c, "message-square");
       c.createSpan({ text: String(issue.comments.length) });
     }
-    if (issue.pr) {
-      const c = meta.createSpan({ cls: "tl-meta-pr", attr: { "aria-label": issue.pr } });
-      setIcon(c, "git-pull-request");
+    if (issue.links.length) {
+      const c = meta.createSpan({ cls: "tl-meta-links", attr: { "aria-label": issue.links.join("\n") } });
+      setIcon(c, "link");
+      if (issue.links.length > 1) c.createSpan({ text: String(issue.links.length) });
     }
     for (const l of issue.labels.slice(0, 3)) labelChip(meta, l, ws.config.labels.find((x) => x.name === l)?.color);
     if (live) meta.createSpan({ cls: "tl-live-pill", text: `${displayName(issue.claimedBy)} working` });
-    if (issue.project && !this.state.scope.startsWith("project:")) meta.createSpan({ cls: "tl-proj-pill", text: ws.project(issue.project)?.name ?? issue.project });
-    meta.createSpan({ cls: "tl-row-date tl-muted", text: relTime(issue.updated) });
+    this.scopePill(meta, issue);
+    if (issue.due && !ws.isClosed(issue)) this.duePill(meta, issue.due);
+    else meta.createSpan({ cls: "tl-row-date tl-muted", text: relTime(issue.updated) });
     const av = r.createSpan({ cls: "tl-row-avatar" });
     avatar(av, issue.assignee, { live });
     av.onclick = (e) => (e.stopPropagation(), assigneeMenu(ws, this.plugin.me, e, issue.assignee, (a) => this.mutate(() => ws.update(issue.id, { assignee: a }, this.plugin.me))));
@@ -442,12 +545,19 @@ export class TasklineView extends ItemView {
     m.addItem((i) => i.setTitle("Priority…").setIcon("signal").onClick(() => priorityMenu(e, issue.priority, (p) => this.mutate(() => ws.update(issue.id, { priority: p }, me)))));
     m.addItem((i) => i.setTitle("Assignee…").setIcon("user").onClick(() => assigneeMenu(ws, me, e, issue.assignee, (a) => this.mutate(() => ws.update(issue.id, { assignee: a }, me)))));
     m.addItem((i) => i.setTitle("Labels…").setIcon("tag").onClick(() => labelMenu(this.app, ws, e, issue.labels, (ls) => this.mutate(() => ws.update(issue.id, { labels: ls }, me)))));
+    m.addItem((i) => i.setTitle("Project / workstream…").setIcon("folder-kanban").onClick(() => this.plugin.pickScope(issue)));
+    m.addSeparator();
+    const cur = ws.currentCycle();
+    const next = shiftCycle(cur, 1);
+    m.addItem((i) => i.setTitle(issue.cycle === cur ? "Remove from this week" : "Plan for this week").setIcon("calendar-range").setSection("plan").onClick(() => this.mutate(() => ws.update(issue.id, { cycle: issue.cycle === cur ? undefined : cur }, me))));
+    if (issue.cycle !== next)
+      m.addItem((i) => i.setTitle("Move to next week").setIcon("calendar-arrow-up").setSection("plan").onClick(() => this.mutate(() => ws.update(issue.id, { cycle: next }, me))));
+    m.addItem((i) => i.setTitle("Set due date…").setIcon("calendar-clock").setSection("plan").onClick(() => this.promptDue(issue)));
     m.addSeparator();
     for (const a of ws.config.agents)
       m.addItem((i) => i.setTitle(`Delegate to ${a.name}`).setIcon("bot").setSection("agent").onClick(() => this.mutate(() => this.plugin.delegate(issue, `agent:${a.id}`))));
     m.addItem((i) => i.setTitle("Copy agent prompt").setIcon("sparkles").setSection("agent").onClick(() => this.plugin.copyPrompt(issue)));
     m.addItem((i) => i.setTitle("Copy full agent context").setIcon("clipboard-list").setSection("agent").onClick(() => this.plugin.copyContext(issue.id)));
-    m.addItem((i) => i.setTitle("Copy branch name").setIcon("git-branch").setSection("copy").onClick(() => this.plugin.copyBranch(issue)));
     m.showAtMouseEvent(e);
   }
 
@@ -508,6 +618,7 @@ export class TasklineView extends ItemView {
         const prog = ws.progress(issue);
         if (prog.total) foot.createSpan({ cls: "tl-mini-progress", text: `${prog.done}/${prog.total}` });
         for (const l of issue.labels.slice(0, 2)) labelChip(foot, l, ws.config.labels.find((x) => x.name === l)?.color);
+        if (issue.due && !ws.isClosed(issue)) this.duePill(foot, issue.due);
         if (live) foot.createSpan({ cls: "tl-live-pill", text: "working" });
         card.onclick = (e) => (e.metaKey || e.ctrlKey ? this.plugin.openIssueNote(issue) : this.select(issue.id));
         card.oncontextmenu = (e) => (e.preventDefault(), this.rowMenu(issue, e));
@@ -526,13 +637,126 @@ export class TasklineView extends ItemView {
     const total = s.total - s.canceled;
     const h = content.createDiv({ cls: "tl-project-head" });
     const info = h.createDiv();
-    info.createDiv({ cls: "tl-muted", text: `${p.status}${p.lead ? ` · lead ${p.lead}` : ""}${p.target ? ` · target ${p.target.slice(0, 10)}` : ""}` });
-    if (p.repo) info.createDiv({ cls: "tl-mono tl-muted", text: p.repo });
+    const w = p.workstream ? ws.workstream(p.workstream) : undefined;
+    const meta = info.createDiv({ cls: "tl-muted" });
+    if (w) {
+      const a = meta.createEl("a", { cls: "tl-link", text: w.name });
+      a.onclick = () => this.setScope(`ws:${w.slug}`);
+      meta.appendText(" · ");
+    }
+    meta.appendText(`${p.status}${p.lead ? ` · lead ${p.lead}` : ""}`);
+    if (p.target) {
+      meta.appendText(" · target ");
+      this.duePill(meta, p.target, true);
+    }
+    if (p.description) info.createDiv({ cls: "tl-scope-desc", text: p.description.split("\n").find((l) => l.trim()) ?? "" });
     const bar = h.createDiv({ cls: "tl-project-bar" });
     bar.createDiv({ cls: "tl-project-bar-fill" }).style.width = total ? `${(done / total) * 100}%` : "0";
     h.createSpan({ cls: "tl-muted", text: `${done}/${total} done` });
     const open = h.createEl("button", { cls: "tl-ghost", text: "Open note" });
     open.onclick = () => this.plugin.openPath(p.path);
+  }
+
+  private renderWorkstreamHeader(content: HTMLElement, slug: string) {
+    const ws = this.plugin.ws;
+    const w = ws.workstream(slug);
+    if (!w) return;
+    const h = content.createDiv({ cls: "tl-project-head tl-ws-head" });
+    const info = h.createDiv({ cls: "tl-ws-info" });
+    if (w.description) info.createDiv({ cls: "tl-scope-desc", text: w.description.split("\n").find((l) => l.trim()) ?? "" });
+    const projects = ws.projectsIn(slug).filter((p) => !["completed", "canceled"].includes(p.status) || this.state.showClosed);
+    if (projects.length) {
+      const grid = info.createDiv({ cls: "tl-proj-cards" });
+      for (const p of projects) {
+        const s = ws.stats({ project: p.slug });
+        const total = s.total - s.canceled;
+        const card = grid.createDiv({ cls: "tl-proj-card" });
+        const t = card.createDiv({ cls: "tl-proj-card-title" });
+        setIcon(t.createSpan({ cls: "tl-nav-icon" }), "folder-kanban");
+        t.createSpan({ text: p.name });
+        const bar = card.createDiv({ cls: "tl-project-bar" });
+        bar.createDiv({ cls: "tl-project-bar-fill" }).style.width = total ? `${(s.completed / total) * 100}%` : "0";
+        const m = card.createDiv({ cls: "tl-muted tl-proj-card-meta" });
+        m.createSpan({ text: `${s.completed}/${total} done · ${p.status}` });
+        if (p.target) this.duePill(m, p.target, true);
+        card.onclick = () => this.setScope(`project:${p.slug}`);
+      }
+    }
+    const open = h.createEl("button", { cls: "tl-ghost", text: "Open note" });
+    open.onclick = () => this.plugin.openPath(w.path);
+  }
+
+  private renderWeekHeader(content: HTMLElement) {
+    const ws = this.plugin.ws;
+    const cycle = this.shownCycle();
+    const all = ws.all().filter((i) => i.cycle === cycle);
+    const done = all.filter((i) => ws.statusType(i.status) === "completed").length;
+    const total = all.filter((i) => ws.statusType(i.status) !== "canceled").length;
+    const h = content.createDiv({ cls: "tl-project-head" });
+    const bar = h.createDiv({ cls: "tl-project-bar" });
+    bar.createDiv({ cls: "tl-project-bar-fill" }).style.width = total ? `${(done / total) * 100}%` : "0";
+    h.createSpan({ cls: "tl-muted", text: `${done}/${total} done` });
+    // Carried over: earlier weeks, still open. Offer to pull them in.
+    if (this.state.weekOffset === 0) {
+      const carried = ws.all().filter((i) => i.cycle && i.cycle < cycle && !ws.isClosed(i));
+      if (carried.length) {
+        const b = h.createEl("button", { cls: "tl-ghost", text: `Carry over ${carried.length} unfinished` });
+        b.setAttr("aria-label", carried.map((i) => `${i.id} ${i.title}`).join("\n"));
+        b.onclick = () => this.mutate(async () => {
+          for (const i of carried) await ws.update(i.id, { cycle }, this.plugin.me);
+        });
+      }
+    }
+    const rep = h.createEl("button", { cls: "tl-ghost", text: "Weekly report" });
+    rep.onclick = () => this.plugin.openReport("weekly");
+  }
+
+  private renderUpcoming(content: HTMLElement, issues: Issue[]) {
+    const ws = this.plugin.ws;
+    const now = ws.now();
+    const list = content.createDiv({ cls: "tl-list" });
+    const days = [...new Set(issues.map((i) => (daysUntil(i.due!, now) < 0 ? "overdue" : i.due!)))];
+    for (const d of days) {
+      const gh = list.createDiv({ cls: "tl-group-head" });
+      const label =
+        d === "overdue"
+          ? "Overdue"
+          : `${dueLabel(d, now)}${daysUntil(d, now) >= 2 ? ` · ${new Date(d + "T00:00").toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })}` : ""}`;
+      gh.createSpan({ cls: "tl-group-label" + (d === "overdue" ? " tl-overdue" : ""), text: label });
+      const items = issues.filter((i) => (d === "overdue" ? daysUntil(i.due!, now) < 0 : i.due === d));
+      gh.createSpan({ cls: "tl-group-count", text: String(items.length) });
+      for (const i of items) this.renderRow(list, i);
+    }
+  }
+
+  private scopePill(el: HTMLElement, issue: Issue) {
+    const ws = this.plugin.ws;
+    const s = this.state.scope;
+    if (issue.project && s !== `project:${issue.project}`) {
+      const pill = el.createSpan({ cls: "tl-proj-pill", text: ws.project(issue.project)?.name ?? issue.project });
+      pill.onclick = (e) => (e.stopPropagation(), this.setScope(`project:${issue.project}`));
+    } else if (!issue.project) {
+      const w = ws.workstreamOf(issue);
+      if (w && s !== `ws:${w}`) {
+        const pill = el.createSpan({ cls: "tl-proj-pill tl-ws-pill", text: ws.workstream(w)?.name ?? w });
+        pill.onclick = (e) => (e.stopPropagation(), this.setScope(`ws:${w}`));
+      }
+    }
+  }
+
+  private duePill(el: HTMLElement, due: string, plain = false) {
+    const n = daysUntil(due, this.plugin.ws.now());
+    const cls = n < 0 ? " is-overdue" : n === 0 ? " is-today" : n <= 2 ? " is-soon" : "";
+    const pill = el.createSpan({ cls: "tl-due" + (plain ? " is-plain" : cls), attr: { "aria-label": `Due ${due}` } });
+    setIcon(pill.createSpan({ cls: "tl-due-icon" }), plain ? "flag" : "calendar");
+    pill.createSpan({ text: dueLabel(due, this.plugin.ws.now()) });
+  }
+
+  private promptDue(issue: Issue) {
+    const ws = this.plugin.ws;
+    new PromptModal(this.app, `Due date for ${issue.id} (fri, tomorrow, +3d, 12/15 — empty clears)`, issue.due ?? "", (v) =>
+      this.mutate(() => ws.update(issue.id, { due: v.trim() ? v.trim() : undefined }, this.plugin.me)),
+    ).open();
   }
 
   // ───────────────────────────── agents ─────────────────────────────
@@ -655,6 +879,17 @@ export class TasklineView extends ItemView {
       case "i":
         handled();
         return this.mutate(() => ws.update(sel.id, { assignee: me }, me));
+      case "w": {
+        handled();
+        const cur = ws.currentCycle();
+        return this.mutate(() => ws.update(sel.id, { cycle: sel.cycle === cur ? undefined : cur }, me));
+      }
+      case "n":
+        handled();
+        return this.mutate(() => ws.update(sel.id, { cycle: shiftCycle(ws.currentCycle(), 1) }, me));
+      case "u":
+        handled();
+        return this.promptDue(sel);
       case "d": {
         handled();
         const agent = ws.config.agents[0];

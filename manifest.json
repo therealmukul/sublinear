@@ -3,7 +3,7 @@
   "name": "Taskline",
   "version": "0.1.0",
   "minAppVersion": "1.6.0",
-  "description": "Linear-style issue tracking inside your vault, built for humans and coding agents to share. Ships with a CLI and an MCP server for agents.",
+  "description": "Manage all your work across workstreams and projects — weekly planning, due dates, standups — with your AI agents (Claude Code, Codex) as first-class collaborators.",
   "author": "Mukul Surajiwale",
   "isDesktopOnly": true
 }

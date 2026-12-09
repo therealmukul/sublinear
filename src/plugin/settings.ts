@@ -142,8 +142,8 @@ export class TasklineSettingTab extends PluginSettingTab {
       .addButton((b) => b.setButtonText("Open taskline.json").onClick(() => p.openPath("taskline.json")));
     new Setting(containerEl).setName("Agent setup").setHeading();
     new Setting(containerEl)
-      .setName("Connect coding agents")
-      .setDesc("Install the CLI, register the MCP server, link code repositories.")
+      .setName("Connect AI agents")
+      .setDesc("Install the CLI, teach Claude Code and Codex about Taskline, register the MCP server.")
       .addButton((b) => b.setButtonText("Open").setCta().onClick(() => p.openAgentSetup()));
   }
 }

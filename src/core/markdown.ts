@@ -1,5 +1,5 @@
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import type { ActivityEntry, Comment, Issue, Priority, Project } from "./types";
+import type { ActivityEntry, Comment, Issue, Priority, Project, Workstream } from "./types";
 
 /**
  * Issue file format:
@@ -58,8 +58,8 @@ export function joinFrontmatter(data: Record<string, unknown>, body: string): st
 const ALWAYS_LIST = new Set(["labels"]);
 
 const KNOWN_KEYS = new Set([
-  "id", "title", "status", "priority", "assignee", "labels", "project", "cycle", "parent",
-  "blocked_by", "estimate", "due", "branch", "pr", "created", "updated", "created_by",
+  "id", "title", "status", "priority", "assignee", "labels", "project", "workstream", "cycle", "parent",
+  "blocked_by", "estimate", "due", "links", "pr", "created", "updated", "created_by",
   "completed_at", "claimed_by", "lease_until", "tags",
 ]);
 
@@ -85,6 +85,13 @@ function toPriority(v: unknown): Priority {
 /** Normalise a date-ish frontmatter value (YAML may hand us a Date). */
 const isoish = (v: unknown): string | undefined =>
   v instanceof Date ? v.toISOString() : str(v);
+
+/** A calendar day (YYYY-MM-DD), however YAML or a human wrote it. */
+const day = (v: unknown): string | undefined => {
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  const s = str(v);
+  return s && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : s;
+};
 
 const COMMENTS_HEADING = "## Comments";
 const ACTIVITY_HEADING = "## Activity";
@@ -161,13 +168,14 @@ export function parseIssue(text: string, path: string): Issue {
     assignee: str(data.assignee),
     labels: [...list(data.labels), ...list(data.tags)].filter((v, i, a) => a.indexOf(v) === i),
     project: str(data.project),
+    workstream: str(data.workstream),
     cycle: str(data.cycle),
     parent: str(data.parent),
     blockedBy: list(data.blocked_by),
     estimate: Number.isFinite(estimate) ? estimate : undefined,
-    due: isoish(data.due),
-    branch: str(data.branch),
-    pr: str(data.pr),
+    due: day(data.due),
+    // `pr` is the pre-0.2 single-link field; fold it into links.
+    links: [...list(data.links), ...list(data.pr)].filter((v, i, a) => a.indexOf(v) === i),
     created: isoish(data.created) ?? new Date(0).toISOString(),
     updated: isoish(data.updated) ?? isoish(data.created) ?? new Date(0).toISOString(),
     createdBy: str(data.created_by),
@@ -194,13 +202,13 @@ export function serializeIssue(issue: Issue): string {
     assignee: issue.assignee,
     labels: issue.labels,
     project: issue.project,
+    workstream: issue.workstream,
     cycle: issue.cycle,
+    due: issue.due,
     parent: issue.parent,
     blocked_by: issue.blockedBy,
     estimate: issue.estimate,
-    due: issue.due,
-    branch: issue.branch,
-    pr: issue.pr,
+    links: issue.links,
     claimed_by: issue.claimedBy,
     lease_until: issue.leaseUntil,
     created: issue.created,
@@ -226,24 +234,25 @@ export function serializeIssue(issue: Issue): string {
   return joinFrontmatter(data, body);
 }
 
+function bodyWithTitle(body: string): { h1?: string; description: string } {
+  let description = body.trim();
+  const m = description.match(/^# (.+)\n?/);
+  if (!m) return { description };
+  return { h1: m[1].trim(), description: description.slice(m[0].length).trim() };
+}
+
 export function parseProject(text: string, path: string): Project {
   const { data, body } = splitFrontmatter(text);
   const slug = path.split("/").pop()!.replace(/\.md$/, "");
-  let description = body.trim();
-  let h1: string | undefined;
-  const m = description.match(/^# (.+)\n?/);
-  if (m) {
-    h1 = m[1].trim();
-    description = description.slice(m[0].length).trim();
-  }
-  const status = str(data.status) as Project["status"] | undefined;
+  const { h1, description } = bodyWithTitle(body);
   return {
     slug,
     name: str(data.name) ?? h1 ?? slug,
-    status: status ?? "active",
+    status: (str(data.status) as Project["status"] | undefined) ?? "active",
+    workstream: str(data.workstream),
     lead: str(data.lead),
-    repo: str(data.repo),
-    target: isoish(data.target),
+    target: day(data.target),
+    links: list(data.links),
     description,
     path,
   };
@@ -251,8 +260,28 @@ export function parseProject(text: string, path: string): Project {
 
 export function serializeProject(p: Project): string {
   return joinFrontmatter(
-    { name: p.name, status: p.status, lead: p.lead, repo: p.repo, target: p.target },
+    { name: p.name, status: p.status, workstream: p.workstream, lead: p.lead, target: p.target, links: p.links },
     `# ${p.name}\n\n${p.description ? p.description.trim() + "\n" : ""}`,
+  );
+}
+
+export function parseWorkstream(text: string, path: string): Workstream {
+  const { data, body } = splitFrontmatter(text);
+  const slug = path.split("/").pop()!.replace(/\.md$/, "");
+  const { h1, description } = bodyWithTitle(body);
+  return {
+    slug,
+    name: str(data.name) ?? h1 ?? slug,
+    status: (str(data.status) as Workstream["status"] | undefined) ?? "active",
+    description,
+    path,
+  };
+}
+
+export function serializeWorkstream(w: Workstream): string {
+  return joinFrontmatter(
+    { name: w.name, status: w.status },
+    `# ${w.name}\n\n${w.description ? w.description.trim() + "\n" : ""}`,
   );
 }
 

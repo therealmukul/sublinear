@@ -9,73 +9,87 @@ const ROOT = path.resolve(__dirname, "..");
 const CLI = path.join(ROOT, "dist", "taskline.cjs");
 
 let tmp: string;
-let repo: string;
+let vault: string;
 let wsDir: string;
 
 function tl(args: string[], actor = "agent:claude"): string {
   return execFileSync("node", [CLI, ...args], {
-    cwd: repo,
-    env: { ...process.env, TASKLINE_ACTOR: actor, CLAUDECODE: "" },
+    cwd: vault,
+    env: { ...process.env, TASKLINE_ACTOR: actor, CLAUDECODE: "", TASKLINE_DIR: "" },
     encoding: "utf8",
   });
 }
 
 beforeAll(() => {
   if (!fs.existsSync(CLI)) throw new Error("Run `npm run build` before the agent tests");
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "taskline-"));
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "taskline-")));
   fs.mkdirSync(path.join(tmp, "vault", ".obsidian"), { recursive: true });
   fs.writeFileSync(path.join(tmp, "vault", "Design.md"), "# Design\nUse optimistic locking.");
-  repo = path.join(tmp, "repo");
-  fs.mkdirSync(repo);
-  wsDir = path.join(tmp, "vault", "Taskline");
+  vault = path.join(tmp, "vault");
+  wsDir = path.join(vault, "Taskline");
   execFileSync("node", [CLI, "init", "--dir", wsDir]);
-  tl(["link", "--dir", wsDir, "--project", "api", "--skill", "--agents-md"]);
+  tl(["workstream", "add", "Payments platform", "--slug", "payments", "-d", "Billing and invoicing."], "mukul");
+  tl(["project", "add", "Stripe v3", "--slug", "api", "--ws", "payments", "--target", "2027-03-31"], "mukul");
 });
 
 describe("taskline CLI", () => {
-  it("links a repo with skill + AGENTS.md", () => {
-    expect(JSON.parse(fs.readFileSync(path.join(repo, ".taskline.json"), "utf8"))).toMatchObject({ dir: wsDir, project: "api" });
-    expect(fs.existsSync(path.join(repo, ".claude/skills/taskline/SKILL.md"))).toBe(true);
-    expect(fs.readFileSync(path.join(repo, "AGENTS.md"), "utf8")).toContain("taskline next --claim");
-    // Re-linking replaces the section instead of duplicating it.
-    tl(["link", "--dir", wsDir, "--project", "api", "--agents-md"]);
-    expect(fs.readFileSync(path.join(repo, "AGENTS.md"), "utf8").match(/Issue tracking \(Taskline\)/g)).toHaveLength(1);
+  it("shows the workstream → project structure", () => {
+    const out = tl(["projects"]);
+    expect(out).toMatch(/payments\s+Payments platform/);
+    expect(out).toMatch(/\n  api\s+Stripe v3 {2}\[active, target 2027-03-31\]/);
+  });
+
+  it("plans a week and writes reports", () => {
+    const a = JSON.parse(tl(["create", "Review RFC p2 +payments due:fri", "--json"], "mukul"));
+    expect(a).toMatchObject({ workstream: "payments", project: null, cycle: null });
+    expect(a.due).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const planned = JSON.parse(tl(["plan", a.id, "--cycle", "this", "--json"], "mukul"));
+    expect(planned[0].cycle).toMatch(/^\d{4}-W\d{2}$/);
+    expect(tl(["week"])).toContain(`Planned (1):\n  ${a.id}`);
+    expect(tl(["ls", "--ws", "payments", "--cycle", "this"])).toContain("Review RFC");
+    expect(tl(["status"])).toContain("This week (1)");
+    expect(() => tl(["plan", a.id, "--due", "whenever"])).toThrow(/Can't read due date/);
+    tl(["update", a.id, "--status", "done"], "mukul");
+    expect(tl(["report", "--standup"])).toContain(`**Done**\n- ${a.id} Review RFC`);
+    expect(tl(["report", "--since", "7d"])).toContain("## Payments platform");
   });
 
   it("runs the full agent loop", () => {
-    const created = JSON.parse(tl(["create", "Add locking p1 #feature", "-d", "Per [[Design]]\n\n- [ ] impl\n- [ ] tests", "--json"], "mukul"));
-    expect(created).toMatchObject({ id: "TL-1", priority: 1, labels: ["feature"], project: "api" });
+    const created = JSON.parse(tl(["create", "Add locking p1 #feature +api", "-d", "Per [[Design]]\n\n- [ ] impl\n- [ ] tests", "--json"], "mukul"));
+    expect(created).toMatchObject({ priority: 1, labels: ["feature"], project: "api", workstream: "payments" });
 
     const next = JSON.parse(tl(["next", "--claim", "--json"]));
-    expect(next).toMatchObject({ id: "TL-1", status: "In Progress", claimedBy: "agent:claude" });
+    const id = created.id;
+    expect(next).toMatchObject({ id, status: "In Progress", claimedBy: "agent:claude" });
 
-    expect(() => tl(["claim", "TL-1"], "agent:codex")).toThrow();
+    expect(() => tl(["claim", id], "agent:codex")).toThrow();
 
-    const ctx = tl(["context", "TL-1"]);
+    const ctx = tl(["context", id]);
     expect(ctx).toContain("Use optimistic locking.");
+    expect(ctx).toContain("**Workstream — Payments platform:** Billing and invoicing.");
 
-    tl(["check", "TL-1", "1"]);
-    tl(["note", "TL-1", "impl done"]);
-    const done = JSON.parse(tl(["done", "TL-1", "--summary", "Implemented + tested", "--pr", "https://x/pr/1", "--json"]));
-    expect(done).toMatchObject({ status: "In Review", claimedBy: null, pr: "https://x/pr/1", progress: { done: 1, total: 2 } });
+    tl(["check", id, "1"]);
+    tl(["note", id, "impl done"]);
+    const done = JSON.parse(tl(["done", id, "--summary", "Drafted [[Locking plan]]", "--link", "https://x/doc/1", "--json"]));
+    expect(done).toMatchObject({ status: "In Review", claimedBy: null, links: ["https://x/doc/1"], progress: { done: 1, total: 2 } });
 
-    tl(["comment", "TL-1", "Rename the helper please"], "mukul");
-    expect(JSON.parse(tl(["inbox", "--json"]))[0].id).toBe("TL-1");
+    tl(["comment", id, "Rename the helper please"], "mukul");
+    expect(JSON.parse(tl(["inbox", "--json"]))[0].id).toBe(id);
 
-    const file = fs.readFileSync(path.join(wsDir, "issues", "TL-1.md"), "utf8");
+    const file = fs.readFileSync(path.join(wsDir, "issues", `${id}.md`), "utf8");
     expect(file).toContain("### agent:claude");
     expect(file).toContain("· agent:claude · impl done");
   });
 
   it("reports where the workspace came from", () => {
     const w = JSON.parse(tl(["where", "--json"]));
-    expect(w).toMatchObject({ dir: wsDir, actor: "agent:claude", project: "api" });
+    expect(w).toMatchObject({ dir: wsDir, actor: "agent:claude", source: "cwd" });
   });
 });
 
 describe("taskline MCP server", () => {
   it("speaks JSON-RPC over stdio", async () => {
-    const child = spawn("node", [CLI, "mcp"], { cwd: repo, env: { ...process.env, TASKLINE_ACTOR: "" } });
+    const child = spawn("node", [CLI, "mcp"], { cwd: vault, env: { ...process.env, TASKLINE_ACTOR: "", TASKLINE_DIR: "" } });
     const lines: any[] = [];
     let buf = "";
     child.stdout.on("data", (d) => {
@@ -99,7 +113,7 @@ describe("taskline MCP server", () => {
 
     const byId = Object.fromEntries(lines.map((l) => [l.id, l]));
     expect(byId[1].result.serverInfo.name).toBe("taskline");
-    expect(byId[2].result.tools.map((t: any) => t.name)).toContain("taskline_next");
+    expect(byId[2].result.tools.map((t: any) => t.name)).toEqual(expect.arrayContaining(["taskline_week", "taskline_plan", "taskline_report", "taskline_add_project"]));
     expect(byId[3].result.content[0].text).toMatch(/Created TL-\d+/);
     expect(byId[4].result.isError).toBe(true);
     expect(byId[5].error.code).toBe(-32601);

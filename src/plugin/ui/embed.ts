@@ -8,11 +8,12 @@ import { avatar, labelChip, priorityIcon, statusIcon } from "./icons";
  * status: todo, in progress
  * assignee: me
  * label: bug
- * project: web-app
- * text: login
+ * workstream: platform        (or project: stripe-v3)
+ * cycle: this                  (this, next, 2026-W50)
+ * due: +7d                     (due on/before: today, fri, +7d, 2026-12-31)
  * limit: 10
  * ```
- * Live issue lists inside any note — sprint notes, project briefs, dailies.
+ * Live issue lists inside any note — daily notes, weekly reviews, project briefs.
  */
 export function parseEmbedQuery(src: string, me: string): { filter: IssueFilter; limit: number; title?: string } {
   const filter: IssueFilter = {};
@@ -39,6 +40,17 @@ export function parseEmbedQuery(src: string, me: string): { filter: IssueFilter;
         break;
       case "project":
         filter.project = v.trim();
+        break;
+      case "workstream":
+      case "ws":
+        filter.workstream = v.trim();
+        break;
+      case "cycle":
+      case "week":
+        filter.cycle = v.trim();
+        break;
+      case "due":
+        filter.dueBefore = v.trim();
         break;
       case "parent":
         filter.parent = v.trim();

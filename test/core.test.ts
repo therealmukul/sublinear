@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { buildContext } from "../src/core/context";
-import { checklistProgress, extractWikilinks, parseIssue, serializeIssue } from "../src/core/markdown";
+import { cycleOf, cycleStart, parseDue, parseSince, resolveCycle, ymd } from "../src/core/dates";
+import { checklistProgress, extractWikilinks, parseIssue, parseProject, parseWorkstream, serializeIssue, serializeProject, serializeWorkstream } from "../src/core/markdown";
+import { buildReport } from "../src/core/report";
 import { parseQuickAdd } from "../src/core/quickadd";
-import { branchName, Workspace, type TasklineFs } from "../src/core/store";
+import { Workspace, type TasklineFs } from "../src/core/store";
 import { DEFAULT_CONFIG } from "../src/core/types";
 
 class MemFs implements TasklineFs {
@@ -166,7 +168,6 @@ describe("workspace", () => {
     const claimed = await ws.claim(i.id, "agent:claude");
     expect(claimed.status).toBe("In Progress");
     expect(claimed.assignee).toBe("agent:claude");
-    expect(claimed.branch).toBe("tl-1-a");
     await expect(ws.claim(i.id, "agent:codex")).rejects.toThrow(/claimed by agent:claude/);
     c.advance(31 * 60_000); // lease expires
     const stolen = await ws.claim(i.id, "agent:codex");
@@ -245,7 +246,112 @@ describe("workspace", () => {
     expect(md).toContain("taskline claim TL-2");
   });
 
-  it("makes Linear-style branch names", () => {
-    expect(branchName({ id: "TL-12", title: "Fix: Login redirect (Safari) loops!" })).toBe("tl-12-fix-login-redirect-safari-loops");
+});
+
+describe("dates", () => {
+  // Tuesday 8 Dec 2026, local time.
+  const now = new Date(2026, 11, 8, 10, 0);
+
+  it("computes ISO weeks, including across year boundaries", () => {
+    expect(cycleOf(now)).toBe("2026-W50");
+    expect(cycleOf(new Date(2027, 0, 1))).toBe("2026-W53");
+    expect(cycleOf(new Date(2025, 11, 29))).toBe("2026-W01");
+    expect(ymd(cycleStart("2026-W50"))).toBe("2026-12-07");
+    expect(resolveCycle("next", now)).toBe("2026-W51");
+    expect(resolveCycle("last", now)).toBe("2026-W49");
+    expect(resolveCycle("+3", now)).toBe("2026-W53");
+    expect(resolveCycle("2026w5", now)).toBe("2026-W05");
+    expect(() => resolveCycle("soon", now)).toThrow(/Unknown cycle/);
+  });
+
+  it("parses loose due dates", () => {
+    expect(parseDue("today", now)).toBe("2026-12-08");
+    expect(parseDue("tomorrow", now)).toBe("2026-12-09");
+    expect(parseDue("fri", now)).toBe("2026-12-11");
+    expect(parseDue("tue", now)).toBe("2026-12-15"); // same weekday → next week
+    expect(parseDue("next mon", now)).toBe("2026-12-14");
+    expect(parseDue("next fri", now)).toBe("2026-12-18");
+    expect(parseDue("+3d", now)).toBe("2026-12-11");
+    expect(parseDue("+2w", now)).toBe("2026-12-22");
+    expect(parseDue("eow", now)).toBe("2026-12-11");
+    expect(parseDue("eom", now)).toBe("2026-12-31");
+    expect(parseDue("1/15", now)).toBe("2027-01-15");
+    expect(parseDue("2026-12-24", now)).toBe("2026-12-24");
+    expect(() => parseDue("whenever", now)).toThrow(/Can't read due date/);
+    expect(parseSince("yesterday", now)).toBe(new Date(2026, 11, 7).toISOString());
+  });
+});
+
+describe("workstreams, projects and planning", () => {
+  it("round-trips projects and workstreams, and folds legacy pr into links", () => {
+    const p = parseProject("---\nname: Stripe v3\nstatus: active\nworkstream: payments\ntarget: 2027-03-31\n---\n# Stripe v3\n\nMove billing over.\n", "projects/stripe.md");
+    expect(p).toMatchObject({ slug: "stripe", workstream: "payments", target: "2027-03-31", description: "Move billing over." });
+    expect(parseProject(serializeProject(p), p.path)).toEqual(p);
+    const w = parseWorkstream("---\nname: Payments\n---\n# Payments\n\nI own this.\n", "workstreams/payments.md");
+    expect(parseWorkstream(serializeWorkstream(w), w.path)).toEqual(w);
+    const legacy = parseIssue("---\nid: TL-1\ntitle: Old\npr: https://x/pr/1\nlinks: [https://doc]\n---\n# Old\n", "issues/TL-1.md");
+    expect(legacy.links).toEqual(["https://doc", "https://x/pr/1"]);
+    expect(serializeIssue(legacy)).not.toContain("pr:");
+  });
+
+  async function planned() {
+    const f = await fresh();
+    const { ws } = f;
+    await ws.saveWorkstream({ slug: "payments", name: "Payments", status: "active", description: "Billing systems." });
+    await ws.saveWorkstream({ slug: "team", name: "Team", status: "active", description: "" });
+    await ws.saveProject({ slug: "stripe", name: "Stripe v3", status: "active", workstream: "payments", target: "2027-03-31", links: [], description: "Migrate billing." });
+    return f;
+  }
+
+  it("resolves +slug to a project or a workstream and inherits the project's workstream", async () => {
+    const { ws } = await planned();
+    const a = await ws.create(parseQuickAdd("Cutover plan +stripe due:fri cycle:this p1"), "mukul");
+    expect(a).toMatchObject({ project: "stripe", workstream: undefined, cycle: ws.currentCycle(), priority: 1 });
+    expect(a.due).toBe(parseDue("fri", ws.now()));
+    expect(ws.workstreamOf(a)).toBe("payments");
+    const b = await ws.create(parseQuickAdd("Hiring loop +team"), "mukul");
+    expect(b).toMatchObject({ project: undefined, workstream: "team" });
+    await expect(ws.create({ title: "x", project: "nope" }, "mukul")).rejects.toThrow(/Unknown project "nope"/);
+    expect(ws.query({ workstream: "payments" }).map((i) => i.id)).toEqual([a.id]);
+    expect(ws.query({ cycle: "this" }).map((i) => i.id)).toEqual([a.id]);
+    expect(ws.query({ dueBefore: "+7d" }).map((i) => i.id)).toEqual([a.id]);
+    const moved = await ws.update(a.id, { cycle: "next", due: undefined }, "mukul");
+    expect(moved.cycle).toBe(resolveCycle("next", ws.now()));
+    expect(moved.due).toBeUndefined();
+    expect(moved.activity.at(-1)!.text).toMatch(/^Due 2026-12-1\d → none$/);
+  });
+
+  it("next() prefers work planned for this week", async () => {
+    const { ws } = await planned();
+    await ws.create({ title: "Unplanned urgent", priority: 1 }, "mukul");
+    const p = await ws.create({ title: "Planned", priority: 3, cycle: "this" }, "mukul");
+    expect(ws.next("agent:claude")?.id).toBe(p.id);
+  });
+
+  it("builds standup and weekly reports from activity", async () => {
+    const { ws, c } = await planned();
+    const a = await ws.create({ title: "Ship cutover", project: "stripe", cycle: "this" }, "mukul");
+    const b = await ws.create({ title: "Interview prep", workstream: "team", due: "today" }, "mukul");
+    await ws.update(b.id, { status: "In Progress" }, "mukul");
+    c.advance(60_000);
+    await ws.update(a.id, { status: "Done" }, "agent:claude");
+    const standup = buildReport(ws, { style: "standup", since: "yesterday" }).markdown;
+    expect(standup).toMatch(/\*\*Done\*\*\n- TL-1 Ship cutover _\(by claude\)_/);
+    expect(standup).toContain("**Doing**\n- TL-2 Interview prep");
+    const weekly = buildReport(ws, { style: "weekly", since: "7d" }).markdown;
+    expect(weekly).toContain("## Payments");
+    expect(weekly).toContain("### Stripe v3 _(target 2027-03-31)_");
+    expect(weekly).toContain("## Team");
+    expect(buildReport(ws, { since: "7d", workstream: "team" }).markdown).not.toContain("Ship cutover");
+  });
+
+  it("puts workstream and project background in the agent context", async () => {
+    const { ws } = await planned();
+    const i = await ws.create({ title: "Write plan", project: "stripe", cycle: "this", due: "fri", links: ["https://jira/PAY-1"] }, "mukul");
+    const md = await buildContext(ws, i.id);
+    expect(md).toContain("**Workstream:** Payments");
+    expect(md).toContain("**Project — Stripe v3:** Migrate billing.");
+    expect(md).toContain("this week");
+    expect(md).toContain("https://jira/PAY-1");
   });
 });

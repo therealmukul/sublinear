@@ -1,64 +1,31 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { GLOBAL_CONFIG, LINK_FILE } from "./locate";
+import { GLOBAL_CONFIG } from "./locate";
 
 /**
- * Wiring a code repository to the tracker so agents working in it find
- * Taskline with zero configuration. Shared by the Obsidian plugin and CLI.
+ * Machine-wide wiring so Claude Code / Codex sessions anywhere know about
+ * Taskline. Shared by the CLI's `setup` command and the Obsidian plugin.
  */
 
 export const AGENTS_MD_MARKER = "<!-- taskline -->";
 
-export function agentsMdSection(project?: string): string {
+export function agentsMdSection(): string {
   return `${AGENTS_MD_MARKER}
-## Issue tracking (Taskline)
+## My work tracker (Taskline)
 
-Work for this repo is tracked in Taskline${project ? ` (project \`${project}\`)` : ""}, a Linear-style tracker that the
-humans on this project watch live in Obsidian. Use the \`taskline\` CLI (or the \`taskline_*\` MCP tools):
+I track all my work — across workstreams and projects — in Taskline, inside my Obsidian vault. When I ask about my
+tasks, my week, what's on my plate, a standup or status update, or to track/plan something, use the \`taskline_*\` MCP
+tools (or the \`taskline\` CLI):
 
-- Start of session: \`taskline status\` then \`taskline inbox\` (handle review feedback first).
-- Pick work: \`taskline next --claim\`, or \`taskline claim <ID>\` for a specific issue.
-- Before coding: \`taskline context <ID>\` — full brief incl. acceptance criteria and linked notes.
-- While working: \`taskline note <ID> "…"\`, \`taskline check <ID> <n>\`, \`taskline heartbeat <ID>\`.
-- Questions: \`taskline comment <ID> "…"\` and stop. Follow-ups: \`taskline create "…" --parent <ID>\`.
-- Finish: \`taskline done <ID> --summary "what changed + how verified" --pr <url>\` (moves to In Review).
+- Orient: \`taskline status\` (this week, due soon, inbox) and \`taskline projects\` (workstreams → projects).
+- Capture: \`taskline create "Title p2 +project due:fri cycle:this"\` — always file it under the right workstream/project.
+- Plan: \`taskline week\`, \`taskline plan <ID…> --cycle next --due fri\`.
+- Report: \`taskline report --standup\` or \`taskline report --since 7d\`.
+- Doing a task yourself: \`taskline context <ID>\`, \`taskline claim <ID>\`, \`taskline note\`, then
+  \`taskline done <ID> --summary "…"\` (moves it to In Review for me).
 ${AGENTS_MD_MARKER}
 `;
-}
-
-export interface LinkOptions {
-  repo: string;
-  workspaceDir: string;
-  project?: string;
-  actor?: string;
-  skill?: string; // SKILL.md content to install, if any
-  agentsMd?: boolean;
-}
-
-export function linkRepo(o: LinkOptions): string[] {
-  const done: string[] = [];
-  const repo = path.resolve(expandHome(o.repo));
-  if (!fs.existsSync(repo) || !fs.statSync(repo).isDirectory()) throw new Error(`${repo} is not a directory`);
-
-  const link: Record<string, string> = { dir: o.workspaceDir };
-  if (o.project) link.project = o.project;
-  if (o.actor) link.actor = o.actor;
-  fs.writeFileSync(path.join(repo, LINK_FILE), JSON.stringify(link, null, 2) + "\n");
-  done.push(`wrote ${LINK_FILE}`);
-
-  if (o.skill) {
-    const target = path.join(repo, ".claude", "skills", "taskline", "SKILL.md");
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, o.skill);
-    done.push("installed .claude/skills/taskline/SKILL.md");
-  }
-
-  if (o.agentsMd) {
-    const how = upsertSection(path.join(repo, "AGENTS.md"), agentsMdSection(o.project), "# Agent instructions\n\n");
-    done.push(`${how} AGENTS.md`);
-  }
-  return done;
 }
 
 export const CLI_HOME = path.join(os.homedir(), ".taskline");
@@ -86,10 +53,6 @@ export function installCli(cliSource: string, workspaceDir: string): { shim: str
 
 export function cliInstalled(): boolean {
   return fs.existsSync(CLI_PATH) && fs.existsSync(SHIM_PATH);
-}
-
-function expandHome(p: string) {
-  return p.startsWith("~") ? path.join(os.homedir(), p.slice(1)) : p;
 }
 
 // ───────────────────────────── machine-wide agent setup ─────────────────────────────

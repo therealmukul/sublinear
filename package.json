@@ -1,7 +1,7 @@
 {
   "name": "obsidian-taskline",
   "version": "0.1.0",
-  "description": "A Linear-style issue tracker that lives in your Obsidian vault and is built for humans and coding agents to share.",
+  "description": "A personal work manager for developers in your Obsidian vault: workstreams, projects, weekly planning and reports, shared with your AI agents.",
   "main": "main.js",
   "type": "module",
   "bin": {

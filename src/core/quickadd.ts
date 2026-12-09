@@ -4,13 +4,15 @@ import type { Priority, WorkspaceConfig } from "./types";
 /**
  * Parse Linear-ish quick-add syntax:
  *
- *   "Fix login redirect p1 #bug #auth @claude +web-app ^TL-3 !TL-9 ~3 >review"
+ *   "Review Stripe RFC p2 #review +payments due:fri cycle:this @claude ^TL-3"
  *
- *   p0-p4 / !!!   priority        #label     labels
+ *   p0-p4 / !!!   priority        #label        labels
  *   @name         assignee (`@claude` resolves to `agent:claude` if configured)
- *   +slug         project         ^TL-3      parent
- *   !TL-9         blocked by      ~3         estimate
- *   >status       status
+ *   +slug         project or workstream (whichever exists)
+ *   due:fri       due date (fri, tomorrow, +3d, eow, 12/15, 2026-12-15)
+ *   cycle:this    plan into a week (this, next, +2, 2026-W50)
+ *   ^TL-3         parent          !TL-9         blocked by
+ *   ~3            estimate        >status       status
  */
 export function parseQuickAdd(raw: string, cfg?: WorkspaceConfig): CreateIssueInput {
   const out: CreateIssueInput = { title: "", labels: [], blockedBy: [] };
@@ -26,6 +28,8 @@ export function parseQuickAdd(raw: string, cfg?: WorkspaceConfig): CreateIssueIn
     else if ((m = tok.match(/^!([A-Za-z]+-\d+)$/))) out.blockedBy!.push(m[1].toUpperCase());
     else if ((m = tok.match(/^~(\d+(?:\.\d+)?)$/))) out.estimate = Number(m[1]);
     else if ((m = tok.match(/^>([\w-]+)$/))) out.status = m[1].replace(/-/g, " ");
+    else if ((m = tok.match(/^due:(\S+)$/i))) out.due = m[1];
+    else if ((m = tok.match(/^(?:cycle|week):(\S+)$/i))) out.cycle = m[1];
     else words.push(tok);
   }
   out.title = words.join(" ");

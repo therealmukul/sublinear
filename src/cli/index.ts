@@ -1,59 +1,63 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import SKILL from "../../skills/taskline/SKILL.md";
 import { NodeFs } from "../agent/nodeFs";
 import { spawnSync } from "node:child_process";
-import { installCli, installGlobalAgentFiles, linkRepo, registerMcp } from "../agent/integrate";
-import { LINK_FILE, locateWorkspace } from "../agent/locate";
+import { installCli, installGlobalAgentFiles, registerMcp } from "../agent/integrate";
+import { locateWorkspace } from "../agent/locate";
 import { NoWorkspaceError, openSession, type SessionOpts } from "../agent/session";
 import { runTool, TOOLS } from "../agent/tools";
 import { TasklineError, Workspace } from "../core/store";
 import { serveMcp } from "../mcp/server";
 
-const HELP = `taskline — Linear-style issues in your Obsidian vault, for humans and coding agents
+const HELP = `taskline — your work across workstreams and projects, in your Obsidian vault
 
-Usage: taskline <command> [args] [--json] [--dir <workspace>] [--as <actor>] [--project <slug>]
+Usage: taskline <command> [args] [--json] [--dir <workspace>] [--as <actor>]
 
 Orient
-  status                          counts, live agent claims, your issues, inbox
-  inbox                           comments awaiting your response
-  ls [text] [--mine] [--status s] [--assignee a] [--label l] [--parent id] [--all]
+  status                          this week, due soon, live agent claims, inbox
+  projects [--all]                workstreams → projects, with open/done counts
+  ls [text] [--mine] [--ws w] [--project p] [--cycle this|next] [--due-before fri]
+     [--status s] [--assignee a] [--label l] [--parent id] [--all]
   show <id>                       issue details
-  context <id>                    full agent brief (incl. linked vault notes)
-  projects                        projects + repo paths
+  context <id>                    full brief (incl. project background + linked notes)
+  inbox                           comments awaiting your response
 
-Work
-  next [--claim] [--backlog] [--label l]   best next issue for you
-  claim <id> [--minutes n] [--force]       take an exclusive lease, move to In Progress
-  heartbeat <id>                  extend your lease
+Capture & plan
+  create <title…> [-d desc|-] [--project p] [--ws w] [--due fri] [--cycle this]
+         [--priority 0-4] [--label a,b] [--assignee a] [--link url] [--parent id]
+         [--blocked-by id,id] [--estimate n] [--status s]
+  update <id> [--title t] [--status s] [--priority n] [--project p] [--ws w]
+         [--due d|''] [--cycle c|''] [--assignee a] [--label a,b] [--add-label l]
+         [--remove-label l] [--link url] [--parent id] [--blocked-by ids] [-d desc] [--append text]
+  week [this|next|2026-W50]       the week's plan, carry-over, unplanned due items, done
+  plan <id…> [--cycle next] [--due fri]   plan issues into a week / set due dates
+  report [--standup] [--since 7d] [--ws w]   status update as markdown
+  workstream add <name> [--slug s] [-d desc]
+  project add <name> [--slug s] [--ws w] [--target date] [-d desc]
+
+Doing the work (agents)
+  next [--claim] [--ws w] [--project p] [--backlog] [--label l]
+  claim <id> [--minutes n] [--force]   exclusive lease, moves to In Progress
+  heartbeat <id> · release <id> [--status s]
   note <id> <text>                progress note in the activity log
   check <id> <n|text> [--uncheck] tick an acceptance criterion
   comment <id> <body|->           comment ('-' reads stdin)
-  done <id> --summary <s> [--pr url] [--complete]   hand off for review
-  release <id> [--status s]       give up a claim
-
-Plan
-  create <title…> [-d desc|-] [--status s] [--priority 0-4] [--assignee a]
-         [--label a,b] [--project p] [--parent id] [--blocked-by id,id] [--estimate n]
-  update <id> [--title t] [--status s] [--priority n] [--assignee a] [--label a,b]
-         [--add-label l] [--remove-label l] [--parent id] [--blocked-by ids]
-         [--branch b] [--pr url] [-d desc] [--append text]
-  project add <slug> --name <name> [--repo <path>] [--lead <who>]
+  done <id> --summary <s> [--link url] [--complete]   hand off for review
 
 Setup
   setup --vault <vault> [--no-mcp] [--no-global]
-                                      one-shot machine setup: create the workspace, install this CLI
-                                      to ~/.taskline + ~/.local/bin, add the Claude skill and Codex
-                                      instructions globally, register the MCP server with claude/codex
-  init [--dir <folder>] [--key TL]    create a workspace (normally the Obsidian plugin does this)
-  link --dir <workspace> [--project p] [--actor a] [--skill] [--agents-md]
-                                      write ${LINK_FILE} here (+ Claude skill, AGENTS.md section)
-  where                               show which workspace/actor/project is in use
-  skill [--print]                     install the Claude Code skill into ./.claude/skills/taskline
-  mcp                                 run as an MCP server over stdio
-  tools                               dump tool JSON schemas
+                                  one-shot machine setup: workspace, this CLI on PATH, Claude skill +
+                                  Codex instructions, MCP server registered with claude/codex
+  init [--dir <folder>] [--key TL]
+  where                           which workspace and actor are in use
+  skill [--print]                 print or install the Claude Code skill
+  mcp                             run as an MCP server over stdio
+  tools                           dump tool JSON schemas
 
-Quick-add tokens in titles: p1 #bug @claude +project ^TL-3 !TL-9 ~3 >todo
+Quick-add tokens in titles: p1 #label @claude +project due:fri cycle:this ^TL-3 !TL-9 ~3 >todo
+Dates: today tomorrow fri "next mon" +3d +2w eow eom 12/15 2026-12-15 · Cycles: this next last +2 2026-W50
 `;
 
 interface Parsed {
@@ -62,8 +66,8 @@ interface Parsed {
   multi: Record<string, string[]>;
 }
 
-const BOOL_FLAGS = new Set(["no-mcp", "no-global", "skill", "agents-md", "json", "mine", "all", "claim", "backlog", "force", "complete", "uncheck", "print", "help", "h"]);
-const ALIASES: Record<string, string> = { d: "description", desc: "description", p: "priority", s: "status", a: "assignee", l: "label", m: "mine" };
+const BOOL_FLAGS = new Set(["no-mcp", "no-global", "standup", "json", "mine", "all", "claim", "backlog", "force", "complete", "uncheck", "print", "help", "h"]);
+const ALIASES: Record<string, string> = { d: "description", desc: "description", p: "priority", s: "status", a: "assignee", l: "label", m: "mine", ws: "workstream" };
 
 function parseArgs(argv: string[]): Parsed {
   const out: Parsed = { pos: [], flags: {}, multi: {} };
@@ -104,7 +108,7 @@ async function main() {
   const { pos, flags, multi } = parseArgs(process.argv.slice(2));
   const cmd = pos.shift();
   const json = !!flags.json;
-  const sess: SessionOpts = { dir: str(flags.dir), actor: str(flags.as), project: str(flags.project) };
+  const sess: SessionOpts = { dir: str(flags.dir), actor: str(flags.as) };
 
   if (!cmd || cmd === "help" || flags.help || flags.h) {
     process.stdout.write(HELP);
@@ -119,10 +123,10 @@ async function main() {
   }
   if (cmd === "skill") {
     if (flags.print) return void process.stdout.write(SKILL);
-    const target = path.join(process.cwd(), ".claude", "skills", "taskline", "SKILL.md");
+    const target = path.join(os.homedir(), ".claude", "skills", "taskline", "SKILL.md");
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, SKILL);
-    console.log(`Installed Claude Code skill → ${path.relative(process.cwd(), target)}`);
+    console.log(`Installed Claude Code skill → ${target}`);
     return;
   }
   if (cmd === "init") {
@@ -160,23 +164,6 @@ async function main() {
     console.log(lines.join("\n"));
     return;
   }
-  if (cmd === "link") {
-    const dir = str(flags.dir) ?? locateWorkspace()?.dir;
-    if (!dir) throw new TasklineError("Pass --dir <vault>/Taskline");
-    const abs = path.resolve(dir);
-    if (!fs.existsSync(path.join(abs, "taskline.json"))) throw new TasklineError(`${abs} is not a Taskline workspace (no taskline.json)`);
-    const done = linkRepo({
-      repo: process.cwd(),
-      workspaceDir: abs,
-      project: str(flags.project),
-      actor: str(flags.actor),
-      skill: flags.skill ? SKILL : undefined,
-      agentsMd: !!flags["agents-md"],
-    });
-    console.log(`Linked ${process.cwd()} → ${abs}${str(flags.project) ? ` (project ${str(flags.project)})` : ""}\n  ${done.join("\n  ")}`);
-    return;
-  }
-
   const ctx = await openSession(sess);
   const call = async (tool: string, args: Record<string, unknown>) => {
     const res = await runTool(ctx, tool, args);
@@ -192,8 +179,8 @@ async function main() {
     case "where":
       console.log(
         json
-          ? JSON.stringify({ dir: ctx.located.dir, source: ctx.located.source, actor: ctx.actor, project: ctx.project ?? null })
-          : `workspace: ${ctx.located.dir}\nfound via: ${ctx.located.source}\nactor:     ${ctx.actor}\nproject:   ${ctx.project ?? "(all)"}`,
+          ? JSON.stringify({ dir: ctx.located.dir, source: ctx.located.source, actor: ctx.actor })
+          : `workspace: ${ctx.located.dir}\nfound via: ${ctx.located.source}\nactor:     ${ctx.actor}`,
       );
       return;
     case "status":
@@ -201,7 +188,19 @@ async function main() {
     case "inbox":
       return call("taskline_inbox", {});
     case "projects":
-      return call("taskline_projects", {});
+      return call("taskline_projects", { all: !!flags.all });
+    case "week":
+      return call("taskline_week", { cycle: pos[0] ?? str(flags.cycle) });
+    case "plan":
+      if (!pos.length) throw new TasklineError("Usage: taskline plan <id…> [--cycle next] [--due fri]");
+      return call("taskline_plan", { ids: pos, cycle: str(flags.cycle), due: str(flags.due) });
+    case "report":
+    case "standup":
+      return call("taskline_report", {
+        style: flags.standup || cmd === "standup" ? "standup" : "weekly",
+        since: str(flags.since),
+        workstream: str(flags.workstream),
+      });
     case "ls":
     case "list":
       return call("taskline_list", {
@@ -209,6 +208,10 @@ async function main() {
         status: csv(multi.status),
         assignee: flags.mine ? "me" : str(flags.assignee),
         label: csv(multi.label),
+        workstream: str(flags.workstream),
+        project: str(flags.project),
+        cycle: str(flags.cycle),
+        due_before: str(flags["due-before"]),
         parent: str(flags.parent),
         all: !!flags.all,
         limit: num(flags.limit),
@@ -219,7 +222,13 @@ async function main() {
     case "ctx":
       return call("taskline_context", { id: id() });
     case "next":
-      return call("taskline_next", { claim: !!flags.claim, include_backlog: !!flags.backlog, label: csv(multi.label) });
+      return call("taskline_next", {
+        claim: !!flags.claim,
+        include_backlog: !!flags.backlog,
+        label: csv(multi.label),
+        workstream: str(flags.workstream),
+        project: str(flags.project),
+      });
     case "claim":
     case "start":
       return call("taskline_claim", { id: id(), minutes: num(flags.minutes), force: !!flags.force });
@@ -244,8 +253,8 @@ async function main() {
     case "done": {
       const i = id();
       const summary = textArg(str(flags.summary) ?? (pos.join(" ") || undefined));
-      if (!summary) throw new TasklineError('done needs --summary "what changed and how you verified it"');
-      return call("taskline_done", { id: i, summary, pr: str(flags.pr), complete: !!flags.complete });
+      if (!summary) throw new TasklineError('done needs --summary "what you did and where the output is"');
+      return call("taskline_done", { id: i, summary, links: multi.link, complete: !!flags.complete });
     }
     case "create":
     case "add":
@@ -258,6 +267,10 @@ async function main() {
         assignee: str(flags.assignee),
         labels: csv(multi.label),
         project: str(flags.project),
+        workstream: str(flags.workstream),
+        due: str(flags.due),
+        cycle: str(flags.cycle),
+        links: multi.link,
         parent: str(flags.parent),
         blocked_by: csv(multi["blocked-by"]),
         estimate: num(flags.estimate),
@@ -275,31 +288,33 @@ async function main() {
         labels: multi.label ? csv(multi.label) : undefined,
         add_labels: csv(multi["add-label"]),
         remove_labels: csv(multi["remove-label"]),
+        project: str(flags.project),
+        workstream: str(flags.workstream),
+        due: str(flags.due),
+        cycle: str(flags.cycle),
+        add_links: multi.link,
         parent: str(flags.parent),
         blocked_by: multi["blocked-by"] ? csv(multi["blocked-by"]) : undefined,
         estimate: num(flags.estimate),
-        branch: str(flags.branch),
-        pr: str(flags.pr),
         description: textArg(str(flags.description)),
         append_description: textArg(str(flags.append)),
       });
     }
-    case "project": {
+    case "project":
+    case "workstream": {
       const sub = pos.shift();
-      if (sub !== "add") throw new TasklineError("Usage: taskline project add <slug> --name <name> [--repo path]");
-      const slug = pos.shift();
-      if (!slug) throw new TasklineError("Project slug required");
-      const repo = str(flags.repo);
-      const p = await ctx.ws.saveProject({
-        slug,
-        name: str(flags.name) ?? slug,
-        status: "active",
-        lead: str(flags.lead),
-        repo: repo ? path.resolve(repo) : undefined,
-        description: str(flags.description) ?? "",
+      if (sub !== "add") throw new TasklineError(`Usage: taskline ${cmd} add <name> [--slug s]${cmd === "project" ? " [--ws w] [--target date]" : ""} [-d desc]`);
+      const name = pos.join(" ") || str(flags.name);
+      if (!name) throw new TasklineError(`${cmd} name required`);
+      return call("taskline_add_project", {
+        kind: cmd,
+        name,
+        slug: str(flags.slug),
+        workstream: str(flags.workstream),
+        target: str(flags.target),
+        status: str(flags.status),
+        description: textArg(str(flags.description)),
       });
-      console.log(json ? JSON.stringify(p) : `Saved project ${p.slug} → ${p.path}`);
-      return;
     }
     case "call": {
       const tool = pos.shift()!;

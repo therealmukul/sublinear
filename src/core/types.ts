@@ -1,14 +1,23 @@
 /**
- * Taskline core model.
+ * Taskline core model — a personal work manager for a developer juggling
+ * several workstreams and projects at once.
  *
- * Everything is stored as plain Markdown with YAML frontmatter inside a folder
- * of the vault (default `Taskline/`). That keeps the data greppable, diffable,
- * git-friendly and readable by any coding agent, with or without Obsidian.
+ *   Workstream  an ongoing area of responsibility ("Payments platform",
+ *               "On-call", "Hiring"). No end date.
+ *   Project     a finite effort with a target date, usually inside a
+ *               workstream ("Migrate to Stripe v3").
+ *   Issue       a unit of work. Belongs to a project and/or a workstream,
+ *               can be planned into a weekly cycle and given a due date.
+ *
+ * Everything is plain Markdown with YAML frontmatter inside a vault folder
+ * (default `Taskline/`), so it stays greppable, diffable and readable by any
+ * agent working in the vault — with or without Obsidian running.
  *
  *   Taskline/
- *     taskline.json          workspace config (key prefix, statuses, labels…)
- *     issues/TL-12.md        one file per issue
- *     projects/web-app.md    one file per project (optional)
+ *     taskline.json             config (key prefix, statuses, labels, agents…)
+ *     issues/TL-12.md           one file per issue
+ *     projects/stripe-v3.md     one file per project
+ *     workstreams/payments.md   one file per workstream
  */
 
 export type StatusType = "backlog" | "unstarted" | "started" | "review" | "completed" | "canceled";
@@ -79,17 +88,21 @@ export interface Issue {
   assignee?: string;
   labels: string[];
   project?: string;
+  /** Weekly cycle, e.g. `2026-W50` (ISO week). */
   cycle?: string;
   parent?: string;
   blockedBy: string[];
   estimate?: number;
+  /** YYYY-MM-DD */
   due?: string;
-  branch?: string;
-  pr?: string;
   created: string;
   updated: string;
   createdBy?: string;
   completedAt?: string;
+  /** Workstream slug. If empty, the project's workstream applies. */
+  workstream?: string;
+  /** Related URLs: tickets in the company tracker, PRs, docs, Slack threads. */
+  links: string[];
   /** Agent claim (a lease) — who is actively working right now. */
   claimedBy?: string;
   leaseUntil?: string;
@@ -103,14 +116,25 @@ export interface Issue {
   path: string;
 }
 
+export type ProjectStatus = "planned" | "active" | "paused" | "completed" | "canceled";
+
 export interface Project {
   slug: string;
   name: string;
-  status: "planned" | "active" | "paused" | "completed" | "canceled";
+  status: ProjectStatus;
+  workstream?: string;
   lead?: string;
-  /** Absolute path of the code repo this project tracks. */
-  repo?: string;
+  /** Target date, YYYY-MM-DD. */
   target?: string;
+  links: string[];
+  description: string;
+  path: string;
+}
+
+export interface Workstream {
+  slug: string;
+  name: string;
+  status: "active" | "paused" | "archived";
   description: string;
   path: string;
 }
@@ -121,6 +145,12 @@ export interface IssueFilter {
   assignee?: string[];
   label?: string[];
   project?: string;
+  /** Matches the issue's own workstream or its project's. */
+  workstream?: string;
+  /** A cycle id, or `current` / `next`. */
+  cycle?: string;
+  /** Only issues due on or before this date (YYYY-MM-DD, or loose: today, fri, +7d). */
+  dueBefore?: string;
   parent?: string;
   priority?: Priority[];
   text?: string;
@@ -141,11 +171,14 @@ export const DEFAULT_CONFIG: WorkspaceConfig = {
     { name: "Canceled", type: "canceled", color: "#95a2b3" },
   ],
   labels: [
-    { name: "bug", color: "#eb5757" },
+    { name: "bug", color: "#e5484d" },
     { name: "feature", color: "#bb87fc" },
     { name: "improvement", color: "#4ea7fc" },
     { name: "chore", color: "#95a2b3" },
     { name: "docs", color: "#26b5ce" },
+    { name: "review", color: "#5e6ad2" },
+    { name: "meeting", color: "#f2994a" },
+    { name: "oncall", color: "#eb5757" },
   ],
   agents: [
     { id: "claude", name: "Claude Code", command: "claude {prompt}" },

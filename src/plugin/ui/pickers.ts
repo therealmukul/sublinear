@@ -1,4 +1,5 @@
-import { FuzzySuggestModal, Menu, Modal, Setting, type App } from "obsidian";
+import { FuzzySuggestModal, Menu, Modal, Notice, Setting, type App } from "obsidian";
+import { cycleLabel, dueLabel, parseDue, shiftCycle } from "../../core/dates";
 import type { Workspace } from "../../core/store";
 import { PRIORITY_LABELS, type Issue, type Priority } from "../../core/types";
 import { displayName } from "./icons";
@@ -71,12 +72,107 @@ export function labelMenu(app: App, ws: Workspace, at: Pos, current: string[], p
   show(m, at);
 }
 
-export function projectMenu(ws: Workspace, at: Pos, current: string | undefined, pick: (p: string) => void) {
+/** Where an issue lives: a project (grouped under its workstream) or a workstream directly. */
+export function scopeMenu(
+  ws: Workspace,
+  at: Pos,
+  current: { project?: string; workstream?: string },
+  pick: (v: { project?: string; workstream?: string }) => void,
+) {
   const m = new Menu();
-  m.addItem((it) => it.setTitle("No project").setChecked(!current).onClick(() => pick("")));
-  for (const p of ws.allProjects())
-    m.addItem((it) => it.setTitle(p.name).setIcon("folder-kanban").setChecked(current === p.slug).onClick(() => pick(p.slug)));
+  m.addItem((it) => it.setTitle("None").setIcon("circle-dashed").setChecked(!current.project && !current.workstream).onClick(() => pick({})));
+  const live = (st: string) => !["completed", "canceled", "archived"].includes(st);
+  for (const w of ws.allWorkstreams().filter((x) => live(x.status))) {
+    m.addItem((it) =>
+      it.setTitle(w.name).setIcon("waypoints").setSection(w.slug)
+        .setChecked(!current.project && current.workstream === w.slug)
+        .onClick(() => pick({ workstream: w.slug })),
+    );
+    for (const p of ws.projectsIn(w.slug).filter((x) => live(x.status)))
+      m.addItem((it) =>
+        it.setTitle(`   ${p.name}`).setIcon("folder-kanban").setSection(w.slug).setChecked(current.project === p.slug).onClick(() => pick({ project: p.slug })),
+      );
+  }
+  for (const p of ws.allProjects().filter((x) => live(x.status) && (!x.workstream || !ws.workstream(x.workstream))))
+    m.addItem((it) => it.setTitle(p.name).setIcon("folder-kanban").setSection("loose").setChecked(current.project === p.slug).onClick(() => pick({ project: p.slug })));
   show(m, at);
+}
+
+export function cycleMenu(ws: Workspace, at: Pos, current: string | undefined, pick: (c: string | undefined) => void) {
+  const m = new Menu();
+  const cur = ws.currentCycle();
+  const opts: [string, string][] = [
+    ["This week", cur],
+    ["Next week", shiftCycle(cur, 1)],
+    ["In two weeks", shiftCycle(cur, 2)],
+  ];
+  for (const [label, c] of opts)
+    m.addItem((it) => it.setTitle(`${label}  ·  ${cycleLabel(c)}`).setIcon("calendar-range").setChecked(current === c).onClick(() => pick(c)));
+  if (current && !opts.some(([, c]) => c === current)) m.addItem((it) => it.setTitle(`${current} (${cycleLabel(current)})`).setChecked(true));
+  m.addItem((it) => it.setTitle("Not planned").setIcon("circle-dashed").setSection("none").setChecked(!current).onClick(() => pick(undefined)));
+  show(m, at);
+}
+
+export function dueMenu(app: App, ws: Workspace, at: Pos, current: string | undefined, pick: (d: string | undefined) => void) {
+  const m = new Menu();
+  const now = ws.now();
+  for (const q of ["today", "tomorrow", "fri", "next mon", "+1w"]) {
+    const d = parseDue(q, now);
+    m.addItem((it) => it.setTitle(`${dueLabel(d, now)}  ·  ${d}`).setIcon("calendar").setChecked(current === d).onClick(() => pick(d)));
+  }
+  m.addItem((it) =>
+    it.setTitle("Pick a date…").setIcon("calendar-search").setSection("custom").onClick(() =>
+      new PromptModal(app, "Due date", current ?? "", (v) => {
+        if (!v.trim()) return pick(undefined);
+        try {
+          pick(parseDue(v, ws.now()));
+        } catch (e) {
+          new Notice((e as Error).message);
+        }
+      }, { placeholder: "fri, +3d, 12/15, 2026-12-15", cta: "Set due date" }).open(),
+    ),
+  );
+  if (current) m.addItem((it) => it.setTitle("Clear due date").setIcon("x").setSection("custom").onClick(() => pick(undefined)));
+  show(m, at);
+}
+
+interface ScopeItem {
+  label: string;
+  value: { project?: string; workstream?: string };
+}
+
+export class ScopeSuggestModal extends FuzzySuggestModal<ScopeItem> {
+  private items: ScopeItem[];
+  constructor(
+    app: App,
+    ws: Workspace,
+    placeholder: string,
+    private onPick: (v: { project?: string; workstream?: string }) => void,
+    opts: { workstreamsOnly?: boolean } = {},
+  ) {
+    super(app);
+    this.setPlaceholder(placeholder);
+    const live = (st: string) => !["completed", "canceled", "archived"].includes(st);
+    this.items = [{ label: "None", value: {} }];
+    for (const w of ws.allWorkstreams().filter((x) => live(x.status))) {
+      this.items.push({ label: `◇ ${w.name}`, value: { workstream: w.slug } });
+      if (!opts.workstreamsOnly)
+        for (const p of ws.projectsIn(w.slug).filter((x) => live(x.status)))
+          this.items.push({ label: `${w.name} › ${p.name}`, value: { project: p.slug } });
+    }
+    if (!opts.workstreamsOnly)
+      for (const p of ws.allProjects().filter((x) => live(x.status) && (!x.workstream || !ws.workstream(x.workstream))))
+        this.items.push({ label: p.name, value: { project: p.slug } });
+  }
+  getItems() {
+    return this.items;
+  }
+  getItemText(i: ScopeItem) {
+    return i.label;
+  }
+  onChooseItem(i: ScopeItem) {
+    this.onPick(i.value);
+  }
 }
 
 export class IssueSuggestModal extends FuzzySuggestModal<Issue> {

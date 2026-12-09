@@ -1,5 +1,6 @@
+import { cycleLabel, dueLabel } from "./dates";
 import { checklistProgress, extractWikilinks } from "./markdown";
-import { branchName, type Workspace } from "./store";
+import type { Workspace } from "./store";
 import { PRIORITY_LABELS, type Issue } from "./types";
 
 export interface LinkedNote {
@@ -14,8 +15,9 @@ export type LinkResolver = (link: string) => Promise<LinkedNote | undefined>;
 const MAX_NOTE_CHARS = 6000;
 
 /**
- * Build a self-contained, agent-ready briefing for an issue: everything a
- * coding agent needs to start work without asking follow-up questions.
+ * Build a self-contained, agent-ready briefing for an issue: everything an
+ * agent needs to start work without asking follow-up questions — including
+ * the workstream/project it belongs to and the notes it links to.
  */
 export async function buildContext(
   ws: Workspace,
@@ -25,7 +27,9 @@ export async function buildContext(
   const issue = ws.require(id);
   const out: string[] = [];
   const project = issue.project ? ws.project(issue.project) : undefined;
-  const branch = issue.branch ?? branchName(issue);
+  const wsSlug = ws.workstreamOf(issue);
+  const workstream = wsSlug ? ws.workstream(wsSlug) : undefined;
+  const now = ws.now();
 
   out.push(`# ${issue.id}: ${issue.title}`);
   out.push("");
@@ -34,11 +38,12 @@ export async function buildContext(
     ["Priority", PRIORITY_LABELS[issue.priority]],
     ["Assignee", issue.assignee],
     ["Labels", issue.labels.join(", ") || undefined],
-    ["Project", project ? `${project.name}${project.repo ? ` (repo: ${project.repo})` : ""}` : issue.project],
+    ["Workstream", workstream?.name ?? wsSlug],
+    ["Project", project ? `${project.name}${project.target ? ` (target ${project.target})` : ""}` : issue.project],
+    ["Cycle", issue.cycle ? `${issue.cycle} (${cycleLabel(issue.cycle)})${issue.cycle === ws.currentCycle() ? " — this week" : ""}` : undefined],
+    ["Due", issue.due ? `${issue.due} (${dueLabel(issue.due, now)})` : undefined],
     ["Estimate", issue.estimate?.toString()],
-    ["Due", issue.due],
-    ["Branch", branch],
-    ["PR", issue.pr],
+    ["Links", issue.links.join(" · ") || undefined],
     ["Claimed by", ws.isLeaseActive(issue) ? `${issue.claimedBy} (until ${issue.leaseUntil})` : undefined],
   ];
   for (const [k, v] of meta) if (v) out.push(`- **${k}:** ${v}`);
@@ -46,6 +51,12 @@ export async function buildContext(
   const cl = checklistProgress(issue.description);
   out.push("", "## Description", "", issue.description || "_No description._");
   if (cl.total) out.push("", `_Acceptance criteria: ${cl.done}/${cl.total} checked. Tick them off with \`taskline check ${issue.id} <n>\` as you go._`);
+
+  const background = [
+    project?.description ? `**Project — ${project.name}:** ${truncate(project.description, 1200)}` : "",
+    workstream?.description ? `**Workstream — ${workstream.name}:** ${truncate(workstream.description, 800)}` : "",
+  ].filter(Boolean);
+  if (background.length) out.push("", "## Background", "", ...background.flatMap((b) => [b, ""]));
 
   if (issue.parent) {
     const p = ws.get(issue.parent);
@@ -96,12 +107,13 @@ export async function buildContext(
     "",
     "## Working agreement",
     "",
-    `1. Claim before you start: \`taskline claim ${issue.id}\` (moves it to In Progress, sets branch).`,
-    `2. Work on branch \`${branch}\`. Post short progress notes: \`taskline note ${issue.id} "…"\`.`,
+    `1. If you're doing the work, claim it first: \`taskline claim ${issue.id}\` (moves it to In Progress).`,
+    `2. Post short progress notes as you go: \`taskline note ${issue.id} "…"\`; tick criteria with \`taskline check\`.`,
     `3. If blocked or unsure, ask: \`taskline comment ${issue.id} "question…"\` and stop.`,
-    `4. When finished: \`taskline done ${issue.id} --summary "what changed + how verified" [--pr <url>]\`.`,
-    `   This moves it to In Review for a human. Don't mark Done yourself unless told to.`,
-    `5. Found follow-up work? \`taskline create "title" --parent ${issue.id}\` instead of scope-creeping.`,
+    `4. Put drafts and write-ups in vault notes and [[link]] them; attach URLs with \`taskline update ${issue.id} --link <url>\`.`,
+    `5. When finished: \`taskline done ${issue.id} --summary "what you did + where the output is"\`.`,
+    `   This moves it to In Review for the human. Don't mark Done yourself unless told to.`,
+    `6. Found follow-up work? \`taskline create "title" --parent ${issue.id}\` instead of expanding scope.`,
   );
   return out.join("\n");
 }

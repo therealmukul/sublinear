@@ -2,14 +2,16 @@ import * as os from "os";
 import * as nodePath from "path";
 import { FileSystemAdapter, Notice, Plugin, TFile, type TAbstractFile } from "obsidian";
 import { agentPrompt, buildContext, type LinkResolver } from "../core/context";
+import { parseDue, shiftCycle, ymd } from "../core/dates";
 import { parseQuickAdd } from "../core/quickadd";
-import { branchName, CONFIG_FILE, ISSUES_DIR, slugify, Workspace, type CreateIssueInput } from "../core/store";
+import { buildReport } from "../core/report";
+import { CONFIG_FILE, ISSUES_DIR, slugify, Workspace, type CreateIssueInput } from "../core/store";
 import type { Issue } from "../core/types";
 import { ObsidianFs } from "./obsidianFs";
 import { DEFAULT_SETTINGS, TasklineSettingTab, type TasklineSettings } from "./settings";
 import { CreateIssueModal } from "./ui/createModal";
 import { TasklineEmbed } from "./ui/embed";
-import { IssueSuggestModal, PromptModal, statusMenu } from "./ui/pickers";
+import { IssueSuggestModal, PromptModal, ScopeSuggestModal, statusMenu } from "./ui/pickers";
 import { AgentSetupModal } from "./ui/setup";
 import { TasklineView, VIEW_TYPE } from "./ui/view";
 
@@ -37,7 +39,7 @@ export default class TasklinePlugin extends Plugin {
     this.addSettingTab(new TasklineSettingTab(this.app, this));
     this.statusBar = this.addStatusBarItem();
     this.statusBar.addClass("tl-statusbar", "mod-clickable");
-    this.statusBar.onclick = () => this.activateView("agents");
+    this.statusBar.onclick = () => this.activateView("today");
 
     this.registerMarkdownCodeBlockProcessor("taskline", (src, el, ctx) => {
       ctx.addChild(new TasklineEmbed(el, this, src));
@@ -84,42 +86,71 @@ export default class TasklinePlugin extends Plugin {
     new Notice(`Taskline workspace ready in ${this.settings.folder}/`);
   }
 
+  /** A small, realistic starting point: two workstreams, a project, a planned week. */
   private async seedSample() {
     const ws = this.ws;
     const me = this.me;
+    const now = ws.now();
+    const cur = ws.currentCycle();
+    await ws.saveWorkstream({
+      slug: "platform",
+      name: "Platform",
+      status: "active",
+      description: "My main area: the services I own and the roadmap work for them.",
+    });
+    await ws.saveWorkstream({
+      slug: "team",
+      name: "Team & process",
+      status: "active",
+      description: "Reviews, hiring, 1:1s, planning — the work around the work.",
+    });
+    await ws.saveProject({
+      slug: "example-migration",
+      name: "Example migration",
+      status: "active",
+      workstream: "platform",
+      lead: me,
+      target: parseDue("+4w", now),
+      links: [],
+      description: "A finite project with a target date. Replace it with something real.",
+    });
     const welcome = await ws.create(
       {
-        title: "Welcome to Taskline 👋",
-        priority: 3,
+        title: "Get to know Taskline 👋",
+        priority: 2,
         assignee: me,
+        cycle: cur,
+        due: parseDue("+2d", now),
+        workstream: "team",
         description: [
-          "Taskline is a Linear-style tracker that lives in your vault and is shared with your coding agents.",
+          "Taskline keeps all your work — across workstreams and projects — in one place, planned week by week.",
           "",
-          "- [ ] Press **C** anywhere in Taskline to create an issue (try `Fix login p1 #bug @claude`)",
-          "- [ ] Use **j / k** to move, **s** status, **p** priority, **a** assignee, **d** delegate to an agent",
-          "- [ ] Drag cards between columns in board view (**v**)",
-          "- [ ] Open **Connect agents** in the sidebar to install the CLI and link a repo",
-          "- [ ] Embed live lists in any note with a ```taskline code block",
+          "- [ ] Press **C** to capture a task (try `Review RFC p2 +platform due:fri cycle:this`)",
+          "- [ ] Look at **Today**, **This week** and **Upcoming** in the sidebar",
+          "- [ ] Select a task and press **W** (plan this week), **N** (next week) or **U** (due date)",
+          "- [ ] Click **Connect AI agents** and ask Claude or Codex: *What's on my plate this week?*",
+          "- [ ] Embed a live list in your daily note with a ```taskline code block",
         ].join("\n"),
       },
       me,
     );
-    const epic = await ws.create(
-      { title: "Try delegating work to an agent", priority: 2, labels: ["feature"], description: "A parent issue. Sub-issues roll up into its progress." },
-      me,
-    );
     await ws.create(
       {
-        title: "Have an agent pick this up with `taskline next --claim`",
-        parent: epic.id,
+        title: "Write the migration plan",
+        project: "example-migration",
         priority: 2,
-        assignee: "agent:claude",
-        labels: ["chore"],
-        description: "In a linked repo, ask your agent: *Pick up the next Taskline issue.*\n\n- [ ] Agent claims it (watch it go live on the board)\n- [ ] Agent posts notes and finishes with `taskline done`\n- [ ] You approve it from the Review queue",
+        assignee: me,
+        cycle: cur,
+        description: "Link the plan note here, e.g. [[Migration plan]], so agents can read it.\n\n- [ ] Current state\n- [ ] Rollout steps\n- [ ] Risks",
       },
       me,
     );
-    await ws.create({ title: "Write a spec note and [[link]] it from an issue", parent: epic.id, priority: 3, labels: ["docs"], blockedBy: [welcome.id], description: "Agents receive the content of linked notes in `taskline context`." }, me);
+    await ws.create(
+      { title: "Draft rollout announcement", project: "example-migration", priority: 3, assignee: "agent:claude", cycle: shiftCycle(cur, 1), labels: ["docs"], description: "Delegated to an agent: it drafts into a vault note and sends it back for review." },
+      me,
+    );
+    await ws.create({ title: "Prepare 1:1 notes", workstream: "team", priority: 3, assignee: me, due: parseDue("fri", now), blockedBy: [welcome.id] }, me);
+    await ws.create({ title: "Someday: clean up old dashboards", workstream: "platform", status: "Backlog", priority: 4 }, me);
   }
 
   private onFileEvent(f: Pick<TAbstractFile, "path">, removed = false) {
@@ -131,7 +162,7 @@ export default class TasklinePlugin extends Plugin {
         this.ws.forgetPath(rel);
         this.changed();
       } else this.ws.reloadIssueFile(rel).then(() => this.changed());
-    } else if (rel === CONFIG_FILE || rel.startsWith("projects/")) {
+    } else if (rel === CONFIG_FILE || rel.startsWith("projects/") || rel.startsWith("workstreams/")) {
       if (this.reloadTimer) window.clearTimeout(this.reloadTimer);
       this.reloadTimer = window.setTimeout(() => this.reload(), 150);
     }
@@ -154,9 +185,16 @@ export default class TasklinePlugin extends Plugin {
     sb.empty();
     if (!this.settings.showStatusBar || !this.ready) return sb.hide();
     sb.show();
-    const s = this.ws.stats();
-    sb.createSpan({ text: `◐ ${s.started}` , attr: { "aria-label": "In progress" } });
-    if (s.review) sb.createSpan({ text: ` · ⇄ ${s.review}`, attr: { "aria-label": "In review" } });
+    const ws = this.ws;
+    const s = ws.stats();
+    const today = ymd(ws.now());
+    const open = ["backlog", "unstarted", "started", "review"] as const;
+    const due = ws.query({ statusType: [...open], dueBefore: today });
+    const overdue = due.filter((i) => i.due! < today).length;
+    const week = ws.query({ cycle: "this", statusType: [...open] }).length;
+    sb.createSpan({ text: `☰ ${week} this week`, attr: { "aria-label": "Open tasks planned for this week" } });
+    if (due.length) sb.createSpan({ cls: overdue ? "tl-statusbar-overdue" : "", text: ` · ${overdue ? `${overdue} overdue` : `${due.length} due today`}` });
+    if (s.review) sb.createSpan({ text: ` · ${s.review} to review`, attr: { "aria-label": "In review" } });
     if (s.agentsActive) sb.createSpan({ cls: "tl-statusbar-live", text: ` · ⚡ ${s.agentsActive} agent${s.agentsActive > 1 ? "s" : ""}` });
   }
 
@@ -180,7 +218,7 @@ export default class TasklinePlugin extends Plugin {
     const view = await this.activateView();
     const issue = this.ws.get(id);
     // Make sure the issue is visible in the current scope.
-    if (issue && this.ws.isClosed(issue) && view.state.scope !== "all") view.state.scope = "all";
+    if (issue && view.state.scope !== "all") view.state.scope = "all";
     view.select(id);
   }
 
@@ -238,23 +276,61 @@ export default class TasklinePlugin extends Plugin {
     return issue;
   }
 
-  newProject() {
+  newWorkstream() {
+    new PromptModal(this.app, "New workstream", "", async (name) => {
+      const n = name.trim();
+      if (!n) return;
+      const slug = slugify(n, 40);
+      await this.ws.saveWorkstream({ slug, name: n, status: "active", description: "" });
+      this.changed();
+      (await this.activateView()).setScope(`ws:${slug}`);
+    }, { placeholder: "An ongoing area, e.g. Payments platform, On-call, Hiring", cta: "Create workstream" }).open();
+  }
+
+  newProject(workstream?: string) {
     new PromptModal(this.app, "New project", "", (name) => {
       const n = name.trim();
       if (!n) return;
-      new PromptModal(
-        this.app,
-        `Code repository for “${n}” (optional)`,
-        "",
-        async (repo) => {
-          const slug = slugify(n, 40);
-          await this.ws.saveProject({ slug, name: n, status: "active", lead: this.me, repo: repo.trim() ? this.expandHome(repo.trim()) : undefined, description: "" });
-          this.changed();
-          (await this.activateView()).setScope(`project:${slug}`);
-        },
-        { placeholder: "~/projects/repos/my-app", cta: "Create project" },
-      ).open();
-    }, { placeholder: "Project name" }).open();
+      const create = (ws?: string) =>
+        new PromptModal(
+          this.app,
+          `Target date for “${n}” (optional)`,
+          "",
+          async (target) => {
+            const slug = slugify(n, 40);
+            let t: string | undefined;
+            try {
+              t = target.trim() ? parseDue(target, this.ws.now()) : undefined;
+            } catch (e) {
+              new Notice((e as Error).message);
+            }
+            await this.ws.saveProject({ slug, name: n, status: "active", workstream: ws, lead: this.me, target: t, links: [], description: "" });
+            this.changed();
+            (await this.activateView()).setScope(`project:${slug}`);
+          },
+          { placeholder: "eom, +6w, 2026-03-31", cta: "Create project" },
+        ).open();
+      if (workstream || !this.ws.allWorkstreams().length) return create(workstream);
+      new ScopeSuggestModal(this.app, this.ws, "Which workstream is it part of?", (sc) => create(sc.workstream), { workstreamsOnly: true }).open();
+    }, { placeholder: "A finite effort, e.g. Migrate billing to Stripe v3" }).open();
+  }
+
+  /** Move an issue to a project or workstream via a fuzzy picker. */
+  pickScope(issue: Issue) {
+    new ScopeSuggestModal(this.app, this.ws, `Move ${issue.id} to…`, async (sc) => {
+      await this.ws.update(issue.id, { project: sc.project, workstream: sc.workstream }, this.me);
+      this.changed();
+    }).open();
+  }
+
+  /** Write a standup / weekly report to a note under Taskline/reports and open it. */
+  async openReport(style: "standup" | "weekly") {
+    const ws = this.ws;
+    const { markdown } = buildReport(ws, { style, since: style === "standup" ? "yesterday" : "7d" });
+    const name = style === "standup" ? `${ymd(ws.now())} standup` : `${ws.currentCycle()} weekly report`;
+    await this.fs.mkdir("reports");
+    await this.fs.write(`reports/${name}.md`, markdown);
+    await this.openPath(`reports/${name}.md`);
   }
 
   /** Hand an issue to an agent: assign, make sure it's pickable, copy the launch command. */
@@ -276,18 +352,14 @@ export default class TasklinePlugin extends Plugin {
     const agent = this.ws.config.agents.find((a) => a.id === agentId) ?? this.ws.config.agents[0];
     const tmpl = agent?.command || "claude {prompt}";
     const cmd = tmpl.replace("{prompt}", shellQuote(agentPrompt(issue)));
-    const repo = issue.project ? this.ws.project(issue.project)?.repo : undefined;
-    return repo ? `cd ${shellQuote(repo)} && ${cmd}` : cmd;
+    // Agents work in the vault, where they can read and write notes.
+    const a = this.app.vault.adapter;
+    return a instanceof FileSystemAdapter ? `cd ${shellQuote(a.getBasePath())} && ${cmd}` : cmd;
   }
 
   copyPrompt(issue: Issue) {
     navigator.clipboard.writeText(agentPrompt(issue));
     new Notice("Agent prompt copied");
-  }
-
-  copyBranch(issue: Issue) {
-    navigator.clipboard.writeText(issue.branch ?? branchName(issue));
-    new Notice("Branch name copied");
   }
 
   linkResolver(sourcePath: string): LinkResolver {
@@ -321,7 +393,11 @@ export default class TasklinePlugin extends Plugin {
     };
     this.addCommand({ id: "open", name: "Open Taskline", callback: () => this.activateView() });
     this.addCommand({ id: "open-inbox", name: "Open inbox", callback: () => this.activateView("inbox") });
-    this.addCommand({ id: "open-my-issues", name: "Open my issues", callback: () => this.activateView("my") });
+    this.addCommand({ id: "open-today", name: "Open today", callback: () => this.activateView("today") });
+    this.addCommand({ id: "open-week", name: "Open this week", callback: () => this.activateView("week") });
+    this.addCommand({ id: "open-upcoming", name: "Open upcoming", callback: () => this.activateView("upcoming") });
+    this.addCommand({ id: "standup", name: "Write standup note", checkCallback: (c) => (this.ready ? (c || this.openReport("standup"), true) : false) });
+    this.addCommand({ id: "weekly-report", name: "Write weekly report note", checkCallback: (c) => (this.ready ? (c || this.openReport("weekly"), true) : false) });
     this.addCommand({ id: "open-agents", name: "Open agents dashboard", callback: () => this.activateView("agents") });
     this.addCommand({ id: "create-issue", name: "Create issue", callback: () => this.openCreate() });
     this.addCommand({
@@ -357,7 +433,12 @@ export default class TasklinePlugin extends Plugin {
     });
     this.addCommand({ id: "copy-agent-prompt", name: "Copy agent prompt for current issue", checkCallback: withIssue((i) => this.copyPrompt(i)) });
     this.addCommand({ id: "copy-agent-context", name: "Copy full agent context for current issue", checkCallback: withIssue((i) => this.copyContext(i.id)) });
-    this.addCommand({ id: "copy-branch", name: "Copy git branch name for current issue", checkCallback: withIssue((i) => this.copyBranch(i)) });
+    this.addCommand({
+      id: "plan-this-week",
+      name: "Plan current issue for this week",
+      checkCallback: withIssue((i) => this.ws.update(i.id, { cycle: this.ws.currentCycle() }, this.me).then(() => this.changed())),
+    });
+    this.addCommand({ id: "move-to-project", name: "Move current issue to project…", checkCallback: withIssue((i) => this.pickScope(i)) });
     this.addCommand({
       id: "delegate",
       name: "Delegate current issue to default agent",
@@ -367,8 +448,9 @@ export default class TasklinePlugin extends Plugin {
       }),
     });
     this.addCommand({ id: "reveal-current", name: "Reveal current issue in Taskline", checkCallback: withIssue((i) => this.revealIssue(i.id)) });
-    this.addCommand({ id: "connect-agents", name: "Connect coding agents (CLI, MCP, link repo)", callback: () => this.openAgentSetup() });
+    this.addCommand({ id: "connect-agents", name: "Connect AI agents (CLI, skill, MCP)", callback: () => this.openAgentSetup() });
     this.addCommand({ id: "new-project", name: "Create project", checkCallback: (c) => (this.ready ? (c || this.newProject(), true) : false) });
+    this.addCommand({ id: "new-workstream", name: "Create workstream", checkCallback: (c) => (this.ready ? (c || this.newWorkstream(), true) : false) });
     this.addCommand({ id: "init", name: "Initialize workspace", checkCallback: (c) => (!this.ready ? (c || this.initWorkspace(true), true) : false) });
     this.addCommand({ id: "reload", name: "Reload issues from disk", callback: () => this.reload() });
 

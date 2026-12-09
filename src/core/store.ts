@@ -1,9 +1,12 @@
+import { cycleOf, parseDue, resolveCycle } from "./dates";
 import {
   checklistProgress,
   parseIssue,
   parseProject,
+  parseWorkstream,
   serializeIssue,
   serializeProject,
+  serializeWorkstream,
 } from "./markdown";
 import {
   DEFAULT_CONFIG,
@@ -14,6 +17,7 @@ import {
   type Project,
   type StatusDef,
   type StatusType,
+  type Workstream,
   type WorkspaceConfig,
 } from "./types";
 
@@ -47,23 +51,28 @@ export interface CreateIssueInput {
   assignee?: string;
   labels?: string[];
   project?: string;
+  workstream?: string;
+  /** Cycle id or `this` / `next` / `+2`. */
   cycle?: string;
   parent?: string;
   blockedBy?: string[];
   estimate?: number;
+  /** YYYY-MM-DD or loose (`fri`, `+3d`, `eow`). */
   due?: string;
+  links?: string[];
 }
 
 export type IssuePatch = Partial<
   Pick<
     Issue,
-    | "title" | "description" | "status" | "priority" | "assignee" | "labels" | "project" | "cycle"
-    | "parent" | "blockedBy" | "estimate" | "due" | "branch" | "pr"
+    | "title" | "description" | "status" | "priority" | "assignee" | "labels" | "project" | "workstream"
+    | "cycle" | "parent" | "blockedBy" | "estimate" | "due" | "links"
   >
 >;
 
 export const ISSUES_DIR = "issues";
 export const PROJECTS_DIR = "projects";
+export const WORKSTREAMS_DIR = "workstreams";
 export const CONFIG_FILE = "taskline.json";
 
 const PRIORITY_SORT = (p: Priority) => (p === 0 ? 5 : p);
@@ -72,6 +81,7 @@ export class Workspace {
   config: WorkspaceConfig = structuredClone(DEFAULT_CONFIG);
   private issues = new Map<string, Issue>();
   private projects = new Map<string, Project>();
+  private workstreams = new Map<string, Workstream>();
 
   constructor(public fs: TasklineFs, public now: () => Date = () => new Date()) {}
 
@@ -81,6 +91,7 @@ export class Workspace {
   async init(overrides: Partial<WorkspaceConfig> = {}): Promise<boolean> {
     await this.fs.mkdir(ISSUES_DIR);
     await this.fs.mkdir(PROJECTS_DIR);
+    await this.fs.mkdir(WORKSTREAMS_DIR);
     if (await this.fs.exists(CONFIG_FILE)) return false;
     const cfg = { ...structuredClone(DEFAULT_CONFIG), ...overrides };
     await this.fs.write(CONFIG_FILE, JSON.stringify(cfg, null, 2) + "\n");
@@ -98,6 +109,7 @@ export class Workspace {
     }
     this.issues.clear();
     this.projects.clear();
+    this.workstreams.clear();
     const files = await this.fs.list(ISSUES_DIR);
     await Promise.all(
       files.filter((f) => f.endsWith(".md")).map((f) => this.reloadIssueFile(`${ISSUES_DIR}/${f}`)),
@@ -108,6 +120,14 @@ export class Workspace {
         const path = `${PROJECTS_DIR}/${f}`;
         const p = parseProject(await this.fs.read(path), path);
         this.projects.set(p.slug, p);
+      }),
+    );
+    const wfiles = await this.fs.list(WORKSTREAMS_DIR);
+    await Promise.all(
+      wfiles.filter((f) => f.endsWith(".md")).map(async (f) => {
+        const path = `${WORKSTREAMS_DIR}/${f}`;
+        const w = parseWorkstream(await this.fs.read(path), path);
+        this.workstreams.set(w.slug, w);
       }),
     );
     return this;
@@ -212,6 +232,48 @@ export class Workspace {
     return this.projects.get(slug);
   }
 
+  allWorkstreams(): Workstream[] {
+    return [...this.workstreams.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  workstream(slug: string): Workstream | undefined {
+    return this.workstreams.get(slug);
+  }
+
+  projectsIn(workstream: string | undefined): Project[] {
+    return this.allProjects().filter((p) => (p.workstream ?? undefined) === workstream);
+  }
+
+  /** The issue's own workstream, else its project's. */
+  workstreamOf(issue: Issue): string | undefined {
+    return issue.workstream ?? (issue.project ? this.project(issue.project)?.workstream : undefined);
+  }
+
+  currentCycle(): string {
+    return cycleOf(this.now());
+  }
+
+  /** Accept a project or workstream slug, case-insensitively, or by name. */
+  resolveProject(input: string): string {
+    const q = input.toLowerCase();
+    const p = this.allProjects().find((x) => x.slug.toLowerCase() === q || x.name.toLowerCase() === q);
+    if (p) return p.slug;
+    throw new TasklineError(
+      `Unknown project "${input}". Known: ${this.allProjects().map((x) => x.slug).join(", ") || "none"} (create one with \`taskline project add\`).`,
+      "not_found",
+    );
+  }
+
+  resolveWorkstream(input: string): string {
+    const q = input.toLowerCase();
+    const w = this.allWorkstreams().find((x) => x.slug.toLowerCase() === q || x.name.toLowerCase() === q);
+    if (w) return w.slug;
+    throw new TasklineError(
+      `Unknown workstream "${input}". Known: ${this.allWorkstreams().map((x) => x.slug).join(", ") || "none"} (create one with \`taskline workstream add\`).`,
+      "not_found",
+    );
+  }
+
   blockers(issue: Issue): Issue[] {
     return issue.blockedBy.map((id) => this.get(id)).filter((x): x is Issue => !!x);
   }
@@ -259,6 +321,8 @@ export class Workspace {
   query(f: IssueFilter = {}): Issue[] {
     const text = f.text?.toLowerCase().trim();
     const statusSet = f.status?.map((s) => this.resolveStatus(s));
+    const cycle = f.cycle ? resolveCycle(f.cycle, this.now()) : undefined;
+    const dueBefore = f.dueBefore ? parseDue(f.dueBefore, this.now()) : undefined;
     return this.sort(
       this.all().filter((i) => {
         if (statusSet && !statusSet.includes(i.status)) return false;
@@ -270,6 +334,9 @@ export class Workspace {
         if (f.label && !f.label.every((l) => i.labels.map((x) => x.toLowerCase()).includes(l.toLowerCase())))
           return false;
         if (f.project && i.project !== f.project) return false;
+        if (f.workstream && this.workstreamOf(i) !== f.workstream) return false;
+        if (cycle && i.cycle !== cycle) return false;
+        if (dueBefore && (!i.due || i.due > dueBefore)) return false;
         if (f.parent && i.parent !== this.normaliseId(f.parent)) return false;
         if (f.priority && !f.priority.includes(i.priority)) return false;
         if (f.unblocked && this.isBlocked(i)) return false;
@@ -287,7 +354,11 @@ export class Workspace {
    * in an unstarted status, assigned to this agent or nobody; highest priority
    * first, then oldest. Issues explicitly assigned to the agent win ties.
    */
-  next(agent: string, opts: { project?: string; includeBacklog?: boolean; label?: string[] } = {}): Issue | undefined {
+  next(
+    agent: string,
+    opts: { project?: string; workstream?: string; includeBacklog?: boolean; label?: string[] } = {},
+  ): Issue | undefined {
+    const cur = this.currentCycle();
     const types: StatusType[] = opts.includeBacklog ? ["unstarted", "backlog"] : ["unstarted"];
     const candidates = this.all().filter(
       (i) =>
@@ -296,6 +367,7 @@ export class Workspace {
         !this.isBlocked(i) &&
         !(this.isLeaseActive(i) && i.claimedBy !== agent) &&
         (!opts.project || i.project === opts.project) &&
+        (!opts.workstream || this.workstreamOf(i) === opts.workstream) &&
         (!opts.label || opts.label.every((l) => i.labels.includes(l))) &&
         // Parents with open sub-issues are containers; work the children first.
         !this.children(i).some((c) => !this.isClosed(c)),
@@ -303,7 +375,10 @@ export class Workspace {
     candidates.sort(
       (a, b) =>
         Number(b.assignee === agent) - Number(a.assignee === agent) ||
+        // Planned for this week (or carried over) beats unplanned.
+        Number(!!b.cycle && b.cycle <= cur) - Number(!!a.cycle && a.cycle <= cur) ||
         PRIORITY_SORT(a.priority) - PRIORITY_SORT(b.priority) ||
+        (a.due ?? "9999").localeCompare(b.due ?? "9999") ||
         a.created.localeCompare(b.created),
     );
     return candidates[0];
@@ -328,6 +403,40 @@ export class Workspace {
   }
 
   // ───────────────────────────── mutations ─────────────────────────────
+
+  /**
+   * `project` may name a workstream instead (quick-add `+payments` works for
+   * both); an explicit `workstream` always wins.
+   */
+  resolveScope(project?: string, workstream?: string): { project?: string; workstream?: string } {
+    let p: string | undefined;
+    let w = workstream ? this.resolveWorkstream(workstream) : undefined;
+    if (project) {
+      const q = project.toLowerCase();
+      const asProject = this.allProjects().find((x) => x.slug.toLowerCase() === q || x.name.toLowerCase() === q);
+      const asWs = this.allWorkstreams().find((x) => x.slug.toLowerCase() === q || x.name.toLowerCase() === q);
+      if (asProject) p = asProject.slug;
+      else if (asWs && !w) w = asWs.slug;
+      else p = this.resolveProject(project); // throws a helpful error
+    }
+    return { project: p, workstream: w };
+  }
+
+  private cycleInput(v: string): string {
+    try {
+      return resolveCycle(v, this.now());
+    } catch (e) {
+      throw new TasklineError((e as Error).message);
+    }
+  }
+
+  private dueInput(v: string): string {
+    try {
+      return parseDue(v, this.now());
+    } catch (e) {
+      throw new TasklineError((e as Error).message);
+    }
+  }
 
   private stamp(): string {
     return this.now().toISOString();
@@ -365,6 +474,11 @@ export class Workspace {
   async create(input: CreateIssueInput, actor: string): Promise<Issue> {
     if (!input.title?.trim()) throw new TasklineError("Title is required");
     this.validateRefs(input);
+    const scope = this.resolveScope(input.project, input.workstream);
+    const project = scope.project;
+    const workstream = scope.workstream;
+    const cycle = input.cycle ? this.cycleInput(input.cycle) : undefined;
+    const due = input.due ? this.dueInput(input.due) : undefined;
     const status = input.status ? this.resolveStatus(input.status) : this.firstStatusOfType("unstarted");
     const ts = this.stamp();
     await this.fs.mkdir(ISSUES_DIR);
@@ -381,12 +495,15 @@ export class Workspace {
         priority: input.priority ?? 0,
         assignee: input.assignee || undefined,
         labels: input.labels ?? [],
-        project: input.project || undefined,
-        cycle: input.cycle || undefined,
+        project,
+        // Only store a workstream when it differs from the project's.
+        workstream: workstream && workstream !== (project && this.project(project)?.workstream) ? workstream : undefined,
+        cycle,
         parent: input.parent ? this.normaliseId(input.parent) : undefined,
         blockedBy: (input.blockedBy ?? []).map((b) => this.normaliseId(b)),
         estimate: input.estimate,
-        due: input.due,
+        due,
+        links: input.links ?? [],
         created: ts,
         updated: ts,
         createdBy: actor,
@@ -424,6 +541,10 @@ export class Workspace {
     if (patch.parent) patch.parent = this.normaliseId(patch.parent);
     if (patch.blockedBy) patch.blockedBy = patch.blockedBy.map((b) => this.normaliseId(b));
     if (patch.assignee === "") patch.assignee = undefined;
+    if (patch.project) patch.project = this.resolveProject(patch.project);
+    if (patch.workstream) patch.workstream = this.resolveWorkstream(patch.workstream);
+    if (patch.cycle) patch.cycle = this.cycleInput(patch.cycle);
+    if (patch.due) patch.due = this.dueInput(patch.due);
     this.validateRefs({ parent: patch.parent, blockedBy: patch.blockedBy }, issue.id);
 
     const prevType = this.statusType(issue.status);
@@ -434,13 +555,13 @@ export class Workspace {
     set("assignee", "Assignee");
     set("labels", "Labels", (v) => ((v as string[]) ?? []).join(", ") || "none");
     set("project", "Project");
+    set("workstream", "Workstream");
     set("cycle", "Cycle");
     set("parent", "Parent");
     set("blockedBy", "Blocked by", (v) => ((v as string[]) ?? []).join(", ") || "none");
     set("estimate", "Estimate");
     set("due", "Due");
-    set("branch", "Branch");
-    set("pr", "PR");
+    set("links", "Links", (v) => ((v as string[]) ?? []).join(", ") || "none");
 
     if (!changes.length) return issue;
 
@@ -506,7 +627,6 @@ export class Workspace {
       this.log(issue, actor, `Status ${issue.status} → ${next}`);
       issue.status = next;
     }
-    if (!issue.branch) issue.branch = branchName(issue);
     if (wasClaimedBy !== actor) this.log(issue, actor, `Claimed (lease ${minutes}m)`);
     issue.updated = this.stamp();
     return this.persist(issue);
@@ -563,6 +683,14 @@ export class Workspace {
     return full;
   }
 
+  async saveWorkstream(w: Omit<Workstream, "path"> & { path?: string }): Promise<Workstream> {
+    await this.fs.mkdir(WORKSTREAMS_DIR);
+    const full: Workstream = { ...w, path: w.path ?? `${WORKSTREAMS_DIR}/${w.slug}.md` };
+    await this.fs.write(full.path, serializeWorkstream(full));
+    this.workstreams.set(full.slug, full);
+    return full;
+  }
+
   /** Summary counts per status type — used by dashboards and `taskline status`. */
   stats(filter: IssueFilter = {}): Record<StatusType, number> & { total: number; agentsActive: number } {
     const out = { backlog: 0, unstarted: 0, started: 0, review: 0, completed: 0, canceled: 0, total: 0, agentsActive: 0 };
@@ -585,9 +713,4 @@ export function slugify(s: string, max = 48): string {
     .replace(/-+/g, "-")
     .slice(0, max)
     .replace(/-$/, "");
-}
-
-/** Linear-style git branch name: `tl-12-fix-login-redirect`. */
-export function branchName(issue: Pick<Issue, "id" | "title">): string {
-  return `${issue.id.toLowerCase()}-${slugify(issue.title, 40)}`;
 }

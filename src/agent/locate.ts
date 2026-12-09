@@ -4,25 +4,21 @@ import * as path from "node:path";
 import type { LinkResolver } from "../core/context";
 
 /**
- * How a coding agent finds the Taskline workspace from inside a code repo.
+ * How an agent finds the Taskline workspace.
  *
  * Resolution order:
  *   1. `--dir <path>` flag or `TASKLINE_DIR` env var
- *   2. A `.taskline.json` link file in the cwd or any parent:
- *        { "dir": "~/vault/Taskline", "project": "web-app", "actor": "agent:claude" }
- *      (the Obsidian plugin writes this via "Link a code repository")
- *   3. cwd (or a parent) *is* a workspace — contains `taskline.json`
- *      — or contains `Taskline/taskline.json`
- *   4. `~/.config/taskline/config.json` → { "dir": "…" }
+ *   2. cwd (or a parent) *is* a workspace — contains `taskline.json` —
+ *      or is a vault containing `Taskline/taskline.json`
+ *   3. `~/.config/taskline/config.json` → { "dir": "…" }, written by setup,
+ *      so the CLI and MCP server work from any folder
  */
 export interface Located {
   dir: string;
-  project?: string;
   actor?: string;
   source: string;
 }
 
-export const LINK_FILE = ".taskline.json";
 export const GLOBAL_CONFIG = path.join(os.homedir(), ".config", "taskline", "config.json");
 
 const expand = (p: string, base: string) => {
@@ -42,15 +38,10 @@ export function locateWorkspace(opts: { dir?: string; cwd?: string; env?: NodeJS
   const env = opts.env ?? process.env;
   const cwd = opts.cwd ?? process.cwd();
   if (opts.dir) return { dir: expand(opts.dir, cwd), source: "--dir" };
-  if (env.TASKLINE_DIR) return { dir: expand(env.TASKLINE_DIR, cwd), project: env.TASKLINE_PROJECT, source: "TASKLINE_DIR" };
+  if (env.TASKLINE_DIR) return { dir: expand(env.TASKLINE_DIR, cwd), source: "TASKLINE_DIR" };
 
   let cur = cwd;
   for (;;) {
-    const link = path.join(cur, LINK_FILE);
-    if (fs.existsSync(link)) {
-      const j = readJson(link);
-      if (j?.dir) return { dir: expand(j.dir, cur), project: j.project, actor: j.actor, source: link };
-    }
     if (fs.existsSync(path.join(cur, "taskline.json"))) return { dir: cur, source: "cwd" };
     if (fs.existsSync(path.join(cur, "Taskline", "taskline.json")))
       return { dir: path.join(cur, "Taskline"), source: "cwd" };
@@ -60,7 +51,7 @@ export function locateWorkspace(opts: { dir?: string; cwd?: string; env?: NodeJS
   }
 
   const g = readJson(GLOBAL_CONFIG);
-  if (g?.dir) return { dir: expand(g.dir, os.homedir()), project: g.project, actor: g.actor, source: GLOBAL_CONFIG };
+  if (g?.dir) return { dir: expand(g.dir, os.homedir()), actor: g.actor, source: GLOBAL_CONFIG };
   return undefined;
 }
 

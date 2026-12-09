@@ -1,10 +1,10 @@
 import { Component, MarkdownRenderer, Menu, Notice, setIcon } from "obsidian";
 import { agentPrompt } from "../../core/context";
-import { branchName } from "../../core/store";
+import { cycleLabel, daysUntil, dueLabel } from "../../core/dates";
 import { PRIORITY_LABELS, type Issue } from "../../core/types";
 import type TasklinePlugin from "../main";
 import { avatar, displayName, isAgent, labelChip, priorityIcon, relTime, statusIcon } from "./icons";
-import { assigneeMenu, IssueSuggestModal, labelMenu, priorityMenu, projectMenu, PromptModal, statusMenu } from "./pickers";
+import { assigneeMenu, cycleMenu, dueMenu, IssueSuggestModal, labelMenu, priorityMenu, PromptModal, scopeMenu, statusMenu } from "./pickers";
 
 /**
  * Linear-style issue detail: title, property sidebar, rendered description
@@ -74,7 +74,6 @@ export class IssueDetail {
     const idBtn = bar.createEl("button", { cls: "tl-ghost tl-mono", text: issue.id, attr: { "aria-label": "Copy issue id" } });
     idBtn.onclick = () => this.copy(issue.id, "Issue id");
     bar.createDiv({ cls: "tl-spacer" });
-    this.iconBtn(bar, "git-branch", "Copy branch name", () => this.copy(issue.branch ?? branchName(issue), "Branch name"));
     this.iconBtn(bar, "sparkles", "Copy agent prompt", () => this.copy(agentPrompt(issue), "Agent prompt"));
     this.iconBtn(bar, "file-text", "Open as note", () => this.plugin.openIssueNote(issue));
     this.iconBtn(bar, "more-horizontal", "More", (e) => this.moreMenu(issue, e));
@@ -127,13 +126,11 @@ export class IssueDetail {
 
     if (ws.statusType(issue.status) === "review") {
       const b = scroll.createDiv({ cls: "tl-banner tl-banner-review" });
-      setIcon(b.createSpan({ cls: "tl-banner-icon" }), "git-pull-request");
+      setIcon(b.createSpan({ cls: "tl-banner-icon" }), "eye");
       const t = b.createDiv({ cls: "tl-banner-text" });
-      t.createDiv({ text: "Ready for review" });
-      if (issue.pr) {
-        const a = t.createEl("a", { text: issue.pr, href: issue.pr, cls: "tl-muted" });
-        a.target = "_blank";
-      }
+      t.createDiv({ text: "Ready for your review" });
+      const summary = [...issue.comments].reverse().find((c) => c.body.startsWith("**Work summary**"));
+      if (summary) t.createDiv({ cls: "tl-muted", text: summary.body.replace("**Work summary**", "").trim().split("\n")[0].slice(0, 160) });
       const approve = b.createEl("button", { cls: "mod-cta", text: "Approve" });
       approve.onclick = () => this.act(() => ws.update(issue.id, { status: ws.firstStatusOfType("completed") }, this.me));
       const reject = b.createEl("button", { text: "Request changes" });
@@ -179,8 +176,44 @@ export class IssueDetail {
       },
       (e) => labelMenu(this.plugin.app, ws, e, issue.labels, (ls) => this.act(() => ws.update(issue.id, { labels: ls }, this.me))),
     );
-    row("Project", (v) => v.createSpan({ text: issue.project ? ws.project(issue.project)?.name ?? issue.project : "—", cls: issue.project ? "" : "tl-muted" }), (e) =>
-      projectMenu(ws, e, issue.project, (p) => this.act(() => ws.update(issue.id, { project: p || undefined }, this.me))),
+    const wsSlug = ws.workstreamOf(issue);
+    row(
+      "Project",
+      (v) => {
+        if (issue.project) {
+          setIcon(v.createSpan({ cls: "tl-prop-icon" }), "folder-kanban");
+          v.createSpan({ text: ws.project(issue.project)?.name ?? issue.project });
+        } else if (wsSlug) {
+          setIcon(v.createSpan({ cls: "tl-prop-icon" }), "waypoints");
+          v.createSpan({ text: ws.workstream(wsSlug)?.name ?? wsSlug });
+        } else v.createSpan({ cls: "tl-muted", text: "Add to project" });
+        if (issue.project && wsSlug) v.createSpan({ cls: "tl-muted", text: ` · ${ws.workstream(wsSlug)?.name ?? wsSlug}` });
+      },
+      (e) =>
+        scopeMenu(ws, e, { project: issue.project, workstream: issue.project ? undefined : wsSlug }, (sc) =>
+          this.act(() => ws.update(issue.id, { project: sc.project, workstream: sc.workstream }, this.me)),
+        ),
+    );
+    row(
+      "Week",
+      (v) => {
+        if (!issue.cycle) return void v.createSpan({ cls: "tl-muted", text: "Plan into a week" });
+        const cur = ws.currentCycle();
+        v.createSpan({
+          text: issue.cycle === cur ? "This week" : issue.cycle < cur ? `${cycleLabel(issue.cycle)} (past)` : cycleLabel(issue.cycle),
+          cls: issue.cycle < cur && !ws.isClosed(issue) ? "tl-overdue" : "",
+        });
+      },
+      (e) => cycleMenu(ws, e, issue.cycle, (c) => this.act(() => ws.update(issue.id, { cycle: c }, this.me))),
+    );
+    row(
+      "Due",
+      (v) => {
+        if (!issue.due) return void v.createSpan({ cls: "tl-muted", text: "Set due date" });
+        const n = daysUntil(issue.due, ws.now());
+        v.createSpan({ text: `${dueLabel(issue.due, ws.now())} · ${issue.due}`, cls: n < 0 && !ws.isClosed(issue) ? "tl-overdue" : "" });
+      },
+      (e) => dueMenu(this.plugin.app, ws, e, issue.due, (d) => this.act(() => ws.update(issue.id, { due: d }, this.me))),
     );
     row(
       "Parent",
@@ -230,19 +263,27 @@ export class IssueDetail {
         this.act(() => ws.update(issue.id, { estimate: v.trim() ? Number(v) : undefined }, this.me)),
       ).open(),
     );
-    row("Branch", (v) => v.createSpan({ cls: "tl-mono tl-muted", text: issue.branch ?? branchName(issue) }), () =>
-      this.copy(issue.branch ?? branchName(issue), "Branch name"),
-    );
     row(
-      "Pull request",
+      "Links",
       (v) => {
-        if (issue.pr) {
-          const a = v.createEl("a", { text: issue.pr.replace(/^https?:\/\/(www\.)?/, ""), href: issue.pr, cls: "tl-link" });
+        if (!issue.links.length) v.createSpan({ cls: "tl-muted", text: "Add link" });
+        for (const l of issue.links) {
+          const chip = v.createSpan({ cls: "tl-dep tl-link-chip" });
+          const a = chip.createEl("a", { text: l.replace(/^https?:\/\/(www\.)?/, "").slice(0, 48), href: l, cls: "tl-link" });
           a.target = "_blank";
           a.onclick = (e) => e.stopPropagation();
-        } else v.createSpan({ cls: "tl-muted", text: "Link PR" });
+          const x = chip.createSpan({ cls: "tl-dep-x", text: "×" });
+          x.onclick = (e) => {
+            e.stopPropagation();
+            this.act(() => ws.update(issue.id, { links: issue.links.filter((y) => y !== l) }, this.me));
+          };
+        }
       },
-      () => new PromptModal(this.plugin.app, "Pull request URL", issue.pr ?? "", (v) => this.act(() => ws.update(issue.id, { pr: v.trim() || undefined }, this.me))).open(),
+      () =>
+        new PromptModal(this.plugin.app, "Add link (ticket, PR, doc, thread)", "", (v) =>
+          v.trim() && this.act(() => ws.update(issue.id, { links: [...new Set([...issue.links, v.trim()])] }, this.me)),
+          { placeholder: "https://…", cta: "Add link" },
+        ).open(),
     );
 
     // ── description ──
@@ -385,7 +426,7 @@ export class IssueDetail {
     m.addSeparator();
     m.addItem((i) => i.setTitle("Assign to me").setIcon("user").onClick(() => this.act(() => ws.update(issue.id, { assignee: this.me }, this.me))));
     m.addItem((i) =>
-      i.setTitle("Add sub-issue…").setIcon("list-plus").onClick(() => this.plugin.openCreate({ parent: issue.id, project: issue.project })),
+      i.setTitle("Add sub-issue…").setIcon("list-plus").onClick(() => this.plugin.openCreate({ parent: issue.id, project: issue.project, workstream: issue.workstream, cycle: issue.cycle })),
     );
     m.addSeparator();
     m.addItem((i) =>

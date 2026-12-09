@@ -6,7 +6,6 @@ import type { ToolCtx } from "./tools";
 export interface SessionOpts {
   dir?: string;
   actor?: string;
-  project?: string;
   cwd?: string;
 }
 
@@ -34,7 +33,6 @@ export async function openSession(opts: SessionOpts): Promise<ToolCtx & { locate
   return {
     ws,
     actor: opts.actor || detectActor(process.env, located.actor),
-    project: opts.project ?? located.project,
     resolve: diskLinkResolver(located.dir),
     located,
   };

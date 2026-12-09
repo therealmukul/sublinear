@@ -1,14 +1,15 @@
 import { Modal, Notice, setIcon } from "obsidian";
 import { parseQuickAdd } from "../../core/quickadd";
 import type { CreateIssueInput } from "../../core/store";
+import { cycleLabel, dueLabel, parseDue, resolveCycle } from "../../core/dates";
 import { PRIORITY_LABELS, type Priority } from "../../core/types";
 import type TasklinePlugin from "../main";
 import { avatar, displayName, labelChip, priorityIcon, statusIcon } from "./icons";
-import { assigneeMenu, IssueSuggestModal, labelMenu, priorityMenu, projectMenu, statusMenu } from "./pickers";
+import { assigneeMenu, cycleMenu, dueMenu, IssueSuggestModal, labelMenu, priorityMenu, scopeMenu, statusMenu } from "./pickers";
 
 /**
- * Linear's "C" modal: title with quick-add tokens, markdown description, a
- * row of property buttons, ⌘↵ to create, "create more" to keep going.
+ * The "C" modal: title with quick-add tokens, markdown description, a row of
+ * property buttons (project, week, due date…), ⌘↵ to create, "create more".
  */
 export class CreateIssueModal extends Modal {
   private props: CreateIssueInput;
@@ -36,14 +37,14 @@ export class CreateIssueModal extends Modal {
     const title = contentEl.createEl("input", {
       cls: "tl-create-title",
       type: "text",
-      attr: { placeholder: "Issue title   (try: Fix login p1 #bug @claude)" },
+      attr: { placeholder: "What needs doing?   (try: Review Q1 roadmap p2 +platform due:fri cycle:this)" },
     });
     title.value = this.props.title;
     const preview = contentEl.createDiv({ cls: "tl-create-preview" });
 
     const desc = contentEl.createEl("textarea", {
       cls: "tl-create-desc",
-      attr: { placeholder: "Add description… Markdown, [[links]] to notes, and - [ ] acceptance criteria", rows: "7" },
+      attr: { placeholder: "Notes… Markdown, [[links]] to notes, and - [ ] checklist items", rows: "7" },
     });
     desc.value = this.props.description ?? "";
 
@@ -63,7 +64,7 @@ export class CreateIssueModal extends Modal {
 
     const renderPreview = () => {
       preview.empty();
-      const tokens = title.value.split(/\s+/).filter((t) => /^(p[0-4]|#[\w/-]+|@[\w:.-]+|\+[\w-]+|\^\w+-\d+|![A-Za-z]+-\d+|~\d+|>[\w-]+)$/.test(t));
+      const tokens = title.value.split(/\s+/).filter((t) => /^(p[0-4]|#[\w/-]+|@[\w:.-]+|\+[\w-]+|\^\w+-\d+|![A-Za-z]+-\d+|~\d+|>[\w-]+|due:\S+|(cycle|week):\S+)$/i.test(t));
       if (tokens.length) preview.createSpan({ cls: "tl-muted", text: "Parsed: " + tokens.join("  ") });
     };
 
@@ -107,12 +108,50 @@ export class CreateIssueModal extends Modal {
         },
         (e) => labelMenu(this.app, ws, e, p.labels ?? [], (ls) => ((this.props.labels = ls), renderChips())),
       );
+      // Quick-add `+slug` may name a workstream; resolve for display.
+      let scope: { project?: string; workstream?: string } = {};
+      try {
+        scope = ws.resolveScope(p.project, p.workstream);
+      } catch {
+        scope = { project: p.project };
+      }
+      const scopeName = scope.project
+        ? ws.project(scope.project)?.name ?? `${scope.project}?`
+        : scope.workstream
+          ? ws.workstream(scope.workstream)?.name ?? scope.workstream
+          : undefined;
       btn(
         (b) => {
-          setIcon(b.createSpan(), "folder-kanban");
-          b.createSpan({ text: p.project ? ws.project(p.project)?.name ?? p.project : "Project" });
+          setIcon(b.createSpan(), scope.project ? "folder-kanban" : "waypoints");
+          b.createSpan({ text: scopeName ?? "Project" });
         },
-        (e) => projectMenu(ws, e, p.project, (v) => ((this.props.project = v || undefined), renderChips())),
+        (e) => scopeMenu(ws, e, scope, (v) => ((this.props.project = v.project), (this.props.workstream = v.workstream), renderChips())),
+      );
+      let cycle: string | undefined;
+      try {
+        cycle = p.cycle ? resolveCycle(p.cycle, ws.now()) : undefined;
+      } catch {
+        cycle = undefined;
+      }
+      btn(
+        (b) => {
+          setIcon(b.createSpan(), "calendar-range");
+          b.createSpan({ text: cycle ? (cycle === ws.currentCycle() ? "This week" : cycleLabel(cycle)) : "Week" });
+        },
+        (e) => cycleMenu(ws, e, cycle, (c) => ((this.props.cycle = c), renderChips())),
+      );
+      let due: string | undefined;
+      try {
+        due = p.due ? parseDue(p.due, ws.now()) : undefined;
+      } catch {
+        due = undefined;
+      }
+      btn(
+        (b) => {
+          setIcon(b.createSpan(), "calendar");
+          b.createSpan({ text: due ? `Due ${dueLabel(due, ws.now())}` : "Due date" });
+        },
+        (e) => dueMenu(this.app, ws, e, due, (d) => ((this.props.due = d), renderChips())),
       );
       btn(
         (b) => {
@@ -139,7 +178,7 @@ export class CreateIssueModal extends Modal {
     cb.checked = this.createMore;
     cb.addEventListener("change", () => (this.createMore = cb.checked));
     more.appendText(" Create more");
-    const submit = footer.createEl("button", { cls: "mod-cta", text: "Create issue" });
+    const submit = footer.createEl("button", { cls: "mod-cta", text: "Create" });
     footer.createSpan({ cls: "tl-kbd-hint", text: "⌘↵" });
 
     const doCreate = async () => {
@@ -154,7 +193,16 @@ export class CreateIssueModal extends Modal {
         new Notice(`Created ${issue.id} — ${issue.title}`);
         this.plugin.onIssueCreated(issue);
         if (this.createMore) {
-          this.props = { title: "", labels: p.labels, blockedBy: [], project: p.project, parent: p.parent, status: p.status };
+          this.props = {
+            title: "",
+            labels: p.labels,
+            blockedBy: [],
+            project: issue.project,
+            workstream: issue.workstream,
+            cycle: issue.cycle,
+            parent: p.parent,
+            status: p.status,
+          };
           this.render();
         } else this.close();
       } catch (e) {

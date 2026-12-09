@@ -13,9 +13,10 @@ import { runTool, TOOLS } from "../agent/tools";
 
 const VERSION = "0.1.0";
 
-const INSTRUCTIONS = `Taskline is the team's issue tracker (Linear-style), stored as markdown in an Obsidian vault and shared by humans and coding agents.
-Workflow: taskline_status to orient → taskline_inbox for feedback → taskline_next (claim=true) or taskline_claim a specific issue → taskline_context to read the full brief → work, posting taskline_note progress and taskline_heartbeat on long tasks → taskline_done with a summary (moves to In Review).
-Ask questions with taskline_comment and stop. File discovered follow-ups with taskline_create (parent = current issue) instead of expanding scope.`;
+const INSTRUCTIONS = `Taskline is the user's personal work manager: every task across their workstreams (ongoing areas like "Payments platform" or "On-call") and projects (finite efforts with target dates), stored as markdown in their Obsidian vault.
+Use it whenever the user talks about their tasks, week, priorities, deadlines, standups or status updates.
+Orient with taskline_status and taskline_projects. Capture with taskline_create, always under the right project/workstream, with a due date or cycle when one is mentioned. Plan with taskline_week and taskline_plan. Summarise with taskline_report (standup or weekly).
+When you do a task yourself: taskline_context → taskline_claim → work (taskline_note for progress; put drafts in vault notes and [[link]] them) → taskline_done with a summary (moves to In Review for the user). Ask questions with taskline_comment and stop.`;
 
 type Json = Record<string, any>;
 
