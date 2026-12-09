@@ -1,0 +1,125 @@
+import { checklistProgress, extractWikilinks } from "./markdown";
+import { branchName, type Workspace } from "./store";
+import { PRIORITY_LABELS, type Issue } from "./types";
+
+export interface LinkedNote {
+  link: string;
+  path: string;
+  content: string;
+}
+
+/** Resolve a `[[wikilink]]` to note content. CLI resolves on disk; plugin via metadataCache. */
+export type LinkResolver = (link: string) => Promise<LinkedNote | undefined>;
+
+const MAX_NOTE_CHARS = 6000;
+
+/**
+ * Build a self-contained, agent-ready briefing for an issue: everything a
+ * coding agent needs to start work without asking follow-up questions.
+ */
+export async function buildContext(
+  ws: Workspace,
+  id: string,
+  opts: { resolve?: LinkResolver; activity?: number } = {},
+): Promise<string> {
+  const issue = ws.require(id);
+  const out: string[] = [];
+  const project = issue.project ? ws.project(issue.project) : undefined;
+  const branch = issue.branch ?? branchName(issue);
+
+  out.push(`# ${issue.id}: ${issue.title}`);
+  out.push("");
+  const meta: [string, string | undefined][] = [
+    ["Status", issue.status],
+    ["Priority", PRIORITY_LABELS[issue.priority]],
+    ["Assignee", issue.assignee],
+    ["Labels", issue.labels.join(", ") || undefined],
+    ["Project", project ? `${project.name}${project.repo ? ` (repo: ${project.repo})` : ""}` : issue.project],
+    ["Estimate", issue.estimate?.toString()],
+    ["Due", issue.due],
+    ["Branch", branch],
+    ["PR", issue.pr],
+    ["Claimed by", ws.isLeaseActive(issue) ? `${issue.claimedBy} (until ${issue.leaseUntil})` : undefined],
+  ];
+  for (const [k, v] of meta) if (v) out.push(`- **${k}:** ${v}`);
+
+  const cl = checklistProgress(issue.description);
+  out.push("", "## Description", "", issue.description || "_No description._");
+  if (cl.total) out.push("", `_Acceptance criteria: ${cl.done}/${cl.total} checked. Tick them off with \`taskline check ${issue.id} <n>\` as you go._`);
+
+  if (issue.parent) {
+    const p = ws.get(issue.parent);
+    out.push("", "## Parent", "", p ? `- ${p.id} [${p.status}] ${p.title}${p.description ? `\n\n${indent(truncate(p.description, 1500))}` : ""}` : `- ${issue.parent} (missing)`);
+  }
+
+  const kids = ws.children(issue);
+  if (kids.length) {
+    out.push("", "## Sub-issues", "");
+    for (const k of kids) out.push(`- ${k.id} [${k.status}] ${k.title}${k.assignee ? ` — ${k.assignee}` : ""}`);
+  }
+
+  const blockers = ws.blockers(issue);
+  const blocking = ws.blocking(issue);
+  if (blockers.length || blocking.length) {
+    out.push("", "## Dependencies", "");
+    for (const b of blockers) out.push(`- Blocked by ${b.id} [${b.status}] ${b.title}${ws.isClosed(b) ? " ✓" : " ⛔"}`);
+    for (const b of blocking) out.push(`- Blocks ${b.id} [${b.status}] ${b.title}`);
+  }
+
+  if (opts.resolve) {
+    const links = extractWikilinks(
+      [issue.description, ...issue.comments.map((c) => c.body)].join("\n"),
+    ).filter((l) => !ws.get(l));
+    const notes = (await Promise.all(links.map((l) => opts.resolve!(l)))).filter(
+      (n): n is LinkedNote => !!n,
+    );
+    if (notes.length) {
+      out.push("", "## Linked notes", "");
+      for (const n of notes) {
+        out.push(`### [[${n.link}]] (${n.path})`, "", truncate(n.content, MAX_NOTE_CHARS), "");
+      }
+    }
+  }
+
+  if (issue.comments.length) {
+    out.push("", "## Comments", "");
+    for (const c of issue.comments) out.push(`**${c.author}** · ${c.at}`, "", c.body, "");
+  }
+
+  const n = opts.activity ?? 15;
+  if (issue.activity.length && n > 0) {
+    out.push("", `## Recent activity (last ${Math.min(n, issue.activity.length)})`, "");
+    for (const a of issue.activity.slice(-n)) out.push(`- ${a.at} · ${a.actor} · ${a.text}`);
+  }
+
+  out.push(
+    "",
+    "## Working agreement",
+    "",
+    `1. Claim before you start: \`taskline claim ${issue.id}\` (moves it to In Progress, sets branch).`,
+    `2. Work on branch \`${branch}\`. Post short progress notes: \`taskline note ${issue.id} "…"\`.`,
+    `3. If blocked or unsure, ask: \`taskline comment ${issue.id} "question…"\` and stop.`,
+    `4. When finished: \`taskline done ${issue.id} --summary "what changed + how verified" [--pr <url>]\`.`,
+    `   This moves it to In Review for a human. Don't mark Done yourself unless told to.`,
+    `5. Found follow-up work? \`taskline create "title" --parent ${issue.id}\` instead of scope-creeping.`,
+  );
+  return out.join("\n");
+}
+
+/** A short prompt a human can paste into (or launch) a coding agent. */
+export function agentPrompt(issue: Issue): string {
+  return (
+    `Work on Taskline issue ${issue.id}: "${issue.title}". ` +
+    `Start by running \`taskline context ${issue.id}\` (or the taskline_context MCP tool) to read the full brief, ` +
+    `then \`taskline claim ${issue.id}\`. Follow the working agreement at the end of the brief, ` +
+    `and finish with \`taskline done ${issue.id} --summary "…"\`.`
+  );
+}
+
+function truncate(s: string, n: number): string {
+  return s.length <= n ? s : s.slice(0, n) + `\n\n…(truncated ${s.length - n} chars)`;
+}
+
+function indent(s: string): string {
+  return s.split("\n").map((l) => "  > " + l).join("\n");
+}

@@ -1,0 +1,38 @@
+{
+  "name": "obsidian-taskline",
+  "version": "0.1.0",
+  "description": "A Linear-style issue tracker that lives in your Obsidian vault and is built for humans and coding agents to share.",
+  "main": "main.js",
+  "type": "module",
+  "bin": {
+    "taskline": "dist/taskline.cjs",
+    "taskline-mcp": "dist/taskline-mcp.cjs"
+  },
+  "scripts": {
+    "dev": "node esbuild.config.mjs --watch",
+    "build": "tsc --noEmit && node esbuild.config.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "install-plugin": "node scripts/install-plugin.mjs"
+  },
+  "keywords": [
+    "obsidian",
+    "issue-tracker",
+    "linear",
+    "agents",
+    "mcp",
+    "claude"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "builtin-modules": "^3.3.0",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.16.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  }
+}

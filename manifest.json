@@ -1,0 +1,9 @@
+{
+  "id": "taskline",
+  "name": "Taskline",
+  "version": "0.1.0",
+  "minAppVersion": "1.6.0",
+  "description": "Linear-style issue tracking inside your vault, built for humans and coding agents to share. Ships with a CLI and an MCP server for agents.",
+  "author": "Mukul Surajiwale",
+  "isDesktopOnly": true
+}
