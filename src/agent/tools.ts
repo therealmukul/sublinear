@@ -3,12 +3,12 @@ import { cycleEnd, cycleLabel, dueLabel, parseDue, resolveCycle, ymd } from "../
 import { checklistProgress } from "../core/markdown";
 import { parseQuickAdd, resolveAssignee } from "../core/quickadd";
 import { buildReport } from "../core/report";
-import { slugify, TasklineError, type IssuePatch, type Workspace } from "../core/store";
+import { slugify, SublinearError, type IssuePatch, type Workspace } from "../core/store";
 import { PRIORITY_LABELS, type Issue, type Priority } from "../core/types";
 
 /**
- * One tool registry, two front-ends: the `taskline` CLI and the
- * `taskline-mcp` MCP server both dispatch into these handlers, so agents get
+ * One tool registry, two front-ends: the `sublinear` CLI and the
+ * `sublinear-mcp` MCP server both dispatch into these handlers, so agents get
  * identical behaviour whichever interface they prefer.
  */
 export interface ToolCtx {
@@ -32,7 +32,7 @@ export interface ToolDef {
 }
 
 const S = {
-  id: { type: "string", description: "Issue id, e.g. TL-12 (a bare number also works)" },
+  id: { type: "string", description: "Issue id, e.g. SL-12 (a bare number also works)" },
   str: (description: string) => ({ type: "string", description }),
   strs: (description: string) => ({ type: "array", items: { type: "string" }, description }),
   num: (description: string) => ({ type: "number", description }),
@@ -148,7 +148,7 @@ function planFields(ws: Workspace, a: Record<string, any>): Pick<IssuePatch, "cy
 
 export const TOOLS: ToolDef[] = [
   {
-    name: "taskline_status",
+    name: "sublinear_status",
     description:
       "Overview of the user's work: counts per status, this week's plan, what's due or overdue, live agent claims, and unanswered comments. Call this first to orient yourself.",
     inputSchema: obj({}),
@@ -167,7 +167,7 @@ export const TOOLS: ToolDef[] = [
         ...(items.length ? items.map((i) => "  " + issueLine(ws, i)) : ["  none"]),
       ];
       const text = [
-        `Taskline ${ws.config.key} · you are ${actor} · week ${cur} (${cycleLabel(cur)})`,
+        `Sublinear ${ws.config.key} · you are ${actor} · week ${cur} (${cycleLabel(cur)})`,
         `Backlog ${stats.backlog} · Todo ${stats.unstarted} · In progress ${stats.started} · In review ${stats.review} · Done ${stats.completed}`,
         ...section("This week", week),
         ...section("Due within 3 days / overdue", due),
@@ -189,7 +189,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_list",
+    name: "sublinear_list",
     description:
       "List issues, sorted by status then priority. Defaults to open issues. Filter by status, assignee ('me' = you, 'none' = unassigned), label, workstream, project, cycle (this/next/2026-W50), due date, or text.",
     inputSchema: obj({
@@ -228,7 +228,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_show",
+    name: "sublinear_show",
     description: "Show one issue: fields, description, sub-issues, recent comments, links.",
     inputSchema: obj({ id: S.id }, ["id"]),
     async run({ ws }, a) {
@@ -237,7 +237,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_context",
+    name: "sublinear_context",
     description:
       "Full briefing for an issue, as markdown: description, acceptance criteria, workstream/project background, parent, sub-issues, dependencies, the contents of linked [[notes]] from the vault, all comments, recent activity, and the working agreement. Read this before working on an issue.",
     inputSchema: obj({ id: S.id }, ["id"]),
@@ -247,7 +247,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_week",
+    name: "sublinear_week",
     description:
       "The weekly plan: issues planned for a cycle (default this week), what carried over from earlier weeks unfinished, what's due this week without being planned, and what got done. Use it to plan or review a week.",
     inputSchema: obj({ cycle: S.cycle }),
@@ -280,7 +280,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_plan",
+    name: "sublinear_plan",
     description:
       "Plan issues: put them into a week (cycle) and/or set due dates, in one call. Use when the user asks to plan their week, push something to next week, or set deadlines.",
     inputSchema: obj(
@@ -292,7 +292,7 @@ export const TOOLS: ToolDef[] = [
       ["ids"],
     ),
     async run({ ws, actor }, a) {
-      if (a.cycle === undefined && a.due === undefined) throw new TasklineError("Pass cycle and/or due");
+      if (a.cycle === undefined && a.due === undefined) throw new SublinearError("Pass cycle and/or due");
       const patch = planFields(ws, a);
       const out: Issue[] = [];
       for (const id of a.ids as string[]) out.push(await ws.update(id, { ...patch }, actor));
@@ -300,7 +300,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_report",
+    name: "sublinear_report",
     description:
       "Write a status update from the tracker: style 'standup' (done / doing / next / blocked, default since yesterday) or 'weekly' (grouped by workstream and project, default since 7 days ago). Returns markdown ready to paste into Slack or save as a note.",
     inputSchema: obj({
@@ -329,7 +329,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_next",
+    name: "sublinear_next",
     description:
       "Pick the next issue for an agent to work on: highest-priority, unblocked, unclaimed Todo issue that is assigned to you or unassigned (issues planned for this week first). Pass claim=true to atomically claim it.",
     inputSchema: obj({
@@ -349,18 +349,18 @@ export const TOOLS: ToolDef[] = [
       if (!i) return { text: "Nothing to pick up. 🎉", data: null };
       if (a.claim) {
         const c = await ws.claim(i.id, actor);
-        return { text: `Claimed ${issueLine(ws, c)}\nNext: taskline context ${c.id}`, data: issueJson(ws, c) };
+        return { text: `Claimed ${issueLine(ws, c)}\nNext: sublinear context ${c.id}`, data: issueJson(ws, c) };
       }
       return { text: issueLine(ws, i), data: issueJson(ws, i) };
     },
   },
   {
-    name: "taskline_create",
+    name: "sublinear_create",
     description:
-      "Create an issue. Put it in the right workstream/project (see taskline_projects). Description is markdown; use '- [ ] …' lines for acceptance criteria and [[Note]] links for context. Use parent to make it a sub-issue.",
+      "Create an issue. Put it in the right workstream/project (see sublinear_projects). Description is markdown; use '- [ ] …' lines for acceptance criteria and [[Note]] links for context. Use parent to make it a sub-issue.",
     inputSchema: obj(
       {
-        title: S.str("Short imperative title. Quick-add tokens are parsed: p1 #label @claude +project due:fri cycle:this ^TL-3 !TL-9 ~3"),
+        title: S.str("Short imperative title. Quick-add tokens are parsed: p1 #label @claude +project due:fri cycle:this ^SL-3 !SL-9 ~3"),
         description: S.str("Markdown body"),
         status: S.str("Defaults to Todo"),
         priority: S.priority,
@@ -403,7 +403,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_update",
+    name: "sublinear_update",
     description:
       "Update fields of an issue. Only the fields you pass change; '' clears a field. Use add_labels/remove_labels and add_links for incremental edits, append_description to add notes without rewriting.",
     inputSchema: obj(
@@ -451,7 +451,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_comment",
+    name: "sublinear_comment",
     description:
       "Comment on an issue. Use this to ask the user a question (then stop and wait), to answer feedback, or to record a decision. Markdown supported.",
     inputSchema: obj({ id: S.id, body: S.str("Markdown comment") }, ["id", "body"]),
@@ -461,7 +461,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_note",
+    name: "sublinear_note",
     description: "Append a one-line progress note to the issue's activity log (e.g. 'drafted section 2 in [[Stripe RFC]]'). Shows live in Obsidian.",
     inputSchema: obj({ id: S.id, text: S.str("One-line progress note") }, ["id", "text"]),
     async run({ ws, actor }, a) {
@@ -470,7 +470,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_claim",
+    name: "sublinear_claim",
     description:
       "Claim an issue before an agent works on it. Sets an exclusive lease (default 30 min) so other agents skip it, assigns it to you if unassigned and moves it to In Progress. Fails if another agent holds a live lease or the issue is blocked.",
     inputSchema: obj({ id: S.id, minutes: S.num("Lease length"), force: S.bool("Override another live claim / blockers") }, ["id"]),
@@ -480,7 +480,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_heartbeat",
+    name: "sublinear_heartbeat",
     description: "Extend your claim lease on an issue you are still working on.",
     inputSchema: obj({ id: S.id, minutes: S.num("New lease length from now") }, ["id"]),
     async run({ ws, actor }, a) {
@@ -489,7 +489,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_release",
+    name: "sublinear_release",
     description: "Release your claim without finishing (e.g. you're stuck). Optionally move it to another status like Todo.",
     inputSchema: obj({ id: S.id, status: S.str("Status to move to") }, ["id"]),
     async run({ ws, actor }, a) {
@@ -498,7 +498,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_check",
+    name: "sublinear_check",
     description: "Tick an acceptance-criteria checkbox in the description, by 1-based index or by matching text.",
     inputSchema: obj({ id: S.id, item: S.str("1-based index or text to match"), unchecked: S.bool("Untick instead") }, ["id", "item"]),
     async run({ ws, actor }, a) {
@@ -508,7 +508,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_done",
+    name: "sublinear_done",
     description:
       "Finish agent work on an issue: posts your summary as a comment, adds any links, releases your claim and moves it to In Review for the user. Pass complete=true when the user told you to close it directly (or it's the user themself finishing a task).",
     inputSchema: obj(
@@ -531,7 +531,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_inbox",
+    name: "sublinear_inbox",
     description:
       "Issues you're involved in where someone else has commented since you last acted — feedback and answers to your questions. Check this when resuming work.",
     inputSchema: obj({}),
@@ -551,7 +551,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_projects",
+    name: "sublinear_projects",
     description:
       "The structure of the user's work: workstreams (ongoing areas) with their projects (finite efforts with target dates), each with open/done counts. Use the slugs when creating or filing issues.",
     inputSchema: obj({ all: S.bool("Include paused/archived/completed") }),
@@ -578,7 +578,7 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "taskline_add_project",
+    name: "sublinear_add_project",
     description:
       "Create (or update) a workstream or a project. Workstreams are ongoing areas of responsibility (e.g. 'On-call', 'Payments platform'); projects are finite efforts with a target date, optionally inside a workstream.",
     inputSchema: obj(
@@ -627,12 +627,12 @@ export const TOOL_MAP = new Map(TOOLS.map((t) => [t.name, t]));
 
 export async function runTool(ctx: ToolCtx, name: string, args: Record<string, any>): Promise<ToolResult> {
   const tool = TOOL_MAP.get(name);
-  if (!tool) throw new TasklineError(`Unknown tool ${name}`, "not_found");
+  if (!tool) throw new SublinearError(`Unknown tool ${name}`, "not_found");
   try {
     return await tool.run(ctx, args ?? {});
   } catch (e) {
     // Date/cycle parsing errors from core helpers surface as plain Errors.
-    if (e instanceof TasklineError) throw e;
-    throw new TasklineError((e as Error).message);
+    if (e instanceof SublinearError) throw e;
+    throw new SublinearError((e as Error).message);
   }
 }

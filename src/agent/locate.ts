@@ -4,13 +4,13 @@ import * as path from "node:path";
 import type { LinkResolver } from "../core/context";
 
 /**
- * How an agent finds the Taskline workspace.
+ * How an agent finds the Sublinear workspace.
  *
  * Resolution order:
- *   1. `--dir <path>` flag or `TASKLINE_DIR` env var
- *   2. cwd (or a parent) *is* a workspace — contains `taskline.json` —
- *      or is a vault containing `Taskline/taskline.json`
- *   3. `~/.config/taskline/config.json` → { "dir": "…" }, written by setup,
+ *   1. `--dir <path>` flag or `SUBLINEAR_DIR` env var
+ *   2. cwd (or a parent) *is* a workspace — contains `sublinear.json` —
+ *      or is a vault containing `Sublinear/sublinear.json`
+ *   3. `~/.config/sublinear/config.json` → { "dir": "…" }, written by setup,
  *      so the CLI and MCP server work from any folder
  */
 export interface Located {
@@ -19,7 +19,7 @@ export interface Located {
   source: string;
 }
 
-export const GLOBAL_CONFIG = path.join(os.homedir(), ".config", "taskline", "config.json");
+export const GLOBAL_CONFIG = path.join(os.homedir(), ".config", "sublinear", "config.json");
 
 const expand = (p: string, base: string) => {
   const home = p.startsWith("~") ? path.join(os.homedir(), p.slice(1)) : p;
@@ -38,13 +38,13 @@ export function locateWorkspace(opts: { dir?: string; cwd?: string; env?: NodeJS
   const env = opts.env ?? process.env;
   const cwd = opts.cwd ?? process.cwd();
   if (opts.dir) return { dir: expand(opts.dir, cwd), source: "--dir" };
-  if (env.TASKLINE_DIR) return { dir: expand(env.TASKLINE_DIR, cwd), source: "TASKLINE_DIR" };
+  if (env.SUBLINEAR_DIR) return { dir: expand(env.SUBLINEAR_DIR, cwd), source: "SUBLINEAR_DIR" };
 
   let cur = cwd;
   for (;;) {
-    if (fs.existsSync(path.join(cur, "taskline.json"))) return { dir: cur, source: "cwd" };
-    if (fs.existsSync(path.join(cur, "Taskline", "taskline.json")))
-      return { dir: path.join(cur, "Taskline"), source: "cwd" };
+    if (fs.existsSync(path.join(cur, "sublinear.json"))) return { dir: cur, source: "cwd" };
+    if (fs.existsSync(path.join(cur, "Sublinear", "sublinear.json")))
+      return { dir: path.join(cur, "Sublinear"), source: "cwd" };
     const up = path.dirname(cur);
     if (up === cur) break;
     cur = up;
@@ -57,7 +57,7 @@ export function locateWorkspace(opts: { dir?: string; cwd?: string; env?: NodeJS
 
 /** Best-effort guess of who is calling, so activity logs say "agent:claude", not "unknown". */
 export function detectActor(env: NodeJS.ProcessEnv = process.env, fallback?: string): string {
-  if (env.TASKLINE_ACTOR) return env.TASKLINE_ACTOR;
+  if (env.SUBLINEAR_ACTOR) return env.SUBLINEAR_ACTOR;
   if (fallback) return fallback;
   if (env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT) return "agent:claude";
   if (Object.keys(env).some((k) => k.startsWith("CODEX_"))) return "agent:codex";

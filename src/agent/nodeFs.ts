@@ -1,9 +1,9 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { TasklineFs } from "../core/store";
+import type { SublinearFs } from "../core/store";
 
-/** TasklineFs over the real filesystem, rooted at the workspace folder. */
-export class NodeFs implements TasklineFs {
+/** SublinearFs over the real filesystem, rooted at the workspace folder. */
+export class NodeFs implements SublinearFs {
   constructor(public root: string) {}
 
   private abs(p: string) {

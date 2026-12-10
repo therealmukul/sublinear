@@ -5,34 +5,34 @@ import { GLOBAL_CONFIG } from "./locate";
 
 /**
  * Machine-wide wiring so Claude Code / Codex sessions anywhere know about
- * Taskline. Shared by the CLI's `setup` command and the Obsidian plugin.
+ * Sublinear. Shared by the CLI's `setup` command and the Obsidian plugin.
  */
 
-export const AGENTS_MD_MARKER = "<!-- taskline -->";
+export const AGENTS_MD_MARKER = "<!-- sublinear -->";
 
 export function agentsMdSection(): string {
   return `${AGENTS_MD_MARKER}
-## My work tracker (Taskline)
+## My work tracker (Sublinear)
 
-I track all my work — across workstreams and projects — in Taskline, inside my Obsidian vault. When I ask about my
-tasks, my week, what's on my plate, a standup or status update, or to track/plan something, use the \`taskline_*\` MCP
-tools (or the \`taskline\` CLI):
+I track all my work — across workstreams and projects — in Sublinear, inside my Obsidian vault. When I ask about my
+tasks, my week, what's on my plate, a standup or status update, or to track/plan something, use the \`sublinear_*\` MCP
+tools (or the \`sublinear\` CLI):
 
-- Orient: \`taskline status\` (this week, due soon, inbox) and \`taskline projects\` (workstreams → projects).
-- Capture: \`taskline create "Title p2 +project due:fri cycle:this"\` — always file it under the right workstream/project.
-- Plan: \`taskline week\`, \`taskline plan <ID…> --cycle next --due fri\`.
-- Report: \`taskline report --standup\` or \`taskline report --since 7d\`.
-- Doing a task yourself: \`taskline context <ID>\`, \`taskline claim <ID>\`, \`taskline note\`, then
-  \`taskline done <ID> --summary "…"\` (moves it to In Review for me).
+- Orient: \`sublinear status\` (this week, due soon, inbox) and \`sublinear projects\` (workstreams → projects).
+- Capture: \`sublinear create "Title p2 +project due:fri cycle:this"\` — always file it under the right workstream/project.
+- Plan: \`sublinear week\`, \`sublinear plan <ID…> --cycle next --due fri\`.
+- Report: \`sublinear report --standup\` or \`sublinear report --since 7d\`.
+- Doing a task yourself: \`sublinear context <ID>\`, \`sublinear claim <ID>\`, \`sublinear note\`, then
+  \`sublinear done <ID> --summary "…"\` (moves it to In Review for me).
 ${AGENTS_MD_MARKER}
 `;
 }
 
-export const CLI_HOME = path.join(os.homedir(), ".taskline");
-export const CLI_PATH = path.join(CLI_HOME, "taskline.cjs");
-export const SHIM_PATH = path.join(os.homedir(), ".local", "bin", "taskline");
+export const CLI_HOME = path.join(os.homedir(), ".sublinear");
+export const CLI_PATH = path.join(CLI_HOME, "sublinear.cjs");
+export const SHIM_PATH = path.join(os.homedir(), ".local", "bin", "sublinear");
 
-/** Install the bundled CLI to ~/.taskline and a `taskline` shim in ~/.local/bin. */
+/** Install the bundled CLI to ~/.sublinear and a `sublinear` shim in ~/.local/bin. */
 export function installCli(cliSource: string, workspaceDir: string): { shim: string; onPath: boolean } {
   fs.mkdirSync(CLI_HOME, { recursive: true });
   fs.writeFileSync(CLI_PATH, cliSource, { mode: 0o755 });
@@ -57,7 +57,7 @@ export function cliInstalled(): boolean {
 
 // ───────────────────────────── machine-wide agent setup ─────────────────────────────
 
-export const CLAUDE_SKILL_PATH = path.join(os.homedir(), ".claude", "skills", "taskline", "SKILL.md");
+export const CLAUDE_SKILL_PATH = path.join(os.homedir(), ".claude", "skills", "sublinear", "SKILL.md");
 export const CODEX_AGENTS_PATH = path.join(os.homedir(), ".codex", "AGENTS.md");
 
 function upsertSection(file: string, section: string, header: string): "created" | "updated" {
@@ -72,7 +72,7 @@ function upsertSection(file: string, section: string, header: string): "created"
 }
 
 /**
- * Teach every Claude Code and Codex session on this machine about Taskline,
+ * Teach every Claude Code and Codex session on this machine about Sublinear,
  * whatever folder it runs in: a user-level Claude skill and a section in
  * Codex's global AGENTS.md.
  */
@@ -93,13 +93,13 @@ export interface McpResult {
 export function registerMcp(run: (cmd: string, args: string[]) => { status: number | null; output: string }): McpResult[] {
   const server = ["node", CLI_PATH, "mcp"];
   const clients: { client: McpResult["client"]; add: string[] }[] = [
-    { client: "claude", add: ["mcp", "add", "taskline", "-s", "user", "--", ...server] },
-    { client: "codex", add: ["mcp", "add", "taskline", "--", ...server] },
+    { client: "claude", add: ["mcp", "add", "sublinear", "-s", "user", "--", ...server] },
+    { client: "codex", add: ["mcp", "add", "sublinear", "--", ...server] },
   ];
   return clients.map(({ client, add }) => {
     const probe = run(client, ["--version"]);
     if (probe.status === null || probe.status === 127) return { client, status: "not installed" };
-    if (run(client, ["mcp", "get", "taskline"]).status === 0) return { client, status: "already registered" };
+    if (run(client, ["mcp", "get", "sublinear"]).status === 0) return { client, status: "already registered" };
     const r = run(client, add);
     return r.status === 0 ? { client, status: "added" } : { client, status: "failed", detail: r.output.trim().split("\n").pop() };
   });
@@ -130,10 +130,10 @@ export function registerClaudeDesktop(nodePath: string, file = claudeDesktopConf
     }
   }
   const entry = { command: nodePath, args: [CLI_PATH, "mcp"] };
-  const prev = cfg.mcpServers?.taskline;
+  const prev = cfg.mcpServers?.sublinear;
   if (prev && JSON.stringify(prev) === JSON.stringify(entry)) return { client, status: "already registered" };
-  if (fs.existsSync(file) && !fs.existsSync(file + ".taskline-backup")) fs.copyFileSync(file, file + ".taskline-backup");
-  cfg.mcpServers = { ...(cfg.mcpServers ?? {}), taskline: entry };
+  if (fs.existsSync(file) && !fs.existsSync(file + ".sublinear-backup")) fs.copyFileSync(file, file + ".sublinear-backup");
+  cfg.mcpServers = { ...(cfg.mcpServers ?? {}), sublinear: entry };
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
   fs.renameSync(tmp, file);

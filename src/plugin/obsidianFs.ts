@@ -1,8 +1,8 @@
 import { normalizePath, type App } from "obsidian";
-import type { TasklineFs } from "../core/store";
+import type { SublinearFs } from "../core/store";
 
-/** TasklineFs over the vault adapter, rooted at the plugin's workspace folder. */
-export class ObsidianFs implements TasklineFs {
+/** SublinearFs over the vault adapter, rooted at the plugin's workspace folder. */
+export class ObsidianFs implements SublinearFs {
   constructor(private app: App, public folder: string) {}
 
   full(p: string): string {

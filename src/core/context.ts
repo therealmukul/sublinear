@@ -50,7 +50,7 @@ export async function buildContext(
 
   const cl = checklistProgress(issue.description);
   out.push("", "## Description", "", issue.description || "_No description._");
-  if (cl.total) out.push("", `_Acceptance criteria: ${cl.done}/${cl.total} checked. Tick them off with \`taskline check ${issue.id} <n>\` as you go._`);
+  if (cl.total) out.push("", `_Acceptance criteria: ${cl.done}/${cl.total} checked. Tick them off with \`sublinear check ${issue.id} <n>\` as you go._`);
 
   const background = [
     project?.description ? `**Project — ${project.name}:** ${truncate(project.description, 1200)}` : "",
@@ -107,13 +107,13 @@ export async function buildContext(
     "",
     "## Working agreement",
     "",
-    `1. If you're doing the work, claim it first: \`taskline claim ${issue.id}\` (moves it to In Progress).`,
-    `2. Post short progress notes as you go: \`taskline note ${issue.id} "…"\`; tick criteria with \`taskline check\`.`,
-    `3. If blocked or unsure, ask: \`taskline comment ${issue.id} "question…"\` and stop.`,
-    `4. Put drafts and write-ups in vault notes and [[link]] them; attach URLs with \`taskline update ${issue.id} --link <url>\`.`,
-    `5. When finished: \`taskline done ${issue.id} --summary "what you did + where the output is"\`.`,
+    `1. If you're doing the work, claim it first: \`sublinear claim ${issue.id}\` (moves it to In Progress).`,
+    `2. Post short progress notes as you go: \`sublinear note ${issue.id} "…"\`; tick criteria with \`sublinear check\`.`,
+    `3. If blocked or unsure, ask: \`sublinear comment ${issue.id} "question…"\` and stop.`,
+    `4. Put drafts and write-ups in vault notes and [[link]] them; attach URLs with \`sublinear update ${issue.id} --link <url>\`.`,
+    `5. When finished: \`sublinear done ${issue.id} --summary "what you did + where the output is"\`.`,
     `   This moves it to In Review for the human. Don't mark Done yourself unless told to.`,
-    `6. Found follow-up work? \`taskline create "title" --parent ${issue.id}\` instead of expanding scope.`,
+    `6. Found follow-up work? \`sublinear create "title" --parent ${issue.id}\` instead of expanding scope.`,
   );
   return out.join("\n");
 }
@@ -121,10 +121,10 @@ export async function buildContext(
 /** A short prompt a human can paste into (or launch) a coding agent. */
 export function agentPrompt(issue: Issue): string {
   return (
-    `Work on Taskline issue ${issue.id}: "${issue.title}". ` +
-    `Start by running \`taskline context ${issue.id}\` (or the taskline_context MCP tool) to read the full brief, ` +
-    `then \`taskline claim ${issue.id}\`. Follow the working agreement at the end of the brief, ` +
-    `and finish with \`taskline done ${issue.id} --summary "…"\`.`
+    `Work on Sublinear issue ${issue.id}: "${issue.title}". ` +
+    `Start by running \`sublinear context ${issue.id}\` (or the sublinear_context MCP tool) to read the full brief, ` +
+    `then \`sublinear claim ${issue.id}\`. Follow the working agreement at the end of the brief, ` +
+    `and finish with \`sublinear done ${issue.id} --summary "…"\`.`
   );
 }
 

@@ -1,19 +1,19 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import SKILL from "../../skills/taskline/SKILL.md";
+import SKILL from "../../skills/sublinear/SKILL.md";
 import { NodeFs } from "../agent/nodeFs";
 import { spawnSync } from "node:child_process";
 import { installCli, installGlobalAgentFiles, registerClaudeDesktop, registerMcp, type McpResult } from "../agent/integrate";
 import { locateWorkspace } from "../agent/locate";
 import { NoWorkspaceError, openSession, type SessionOpts } from "../agent/session";
 import { runTool, TOOLS } from "../agent/tools";
-import { TasklineError, Workspace } from "../core/store";
+import { SublinearError, Workspace } from "../core/store";
 import { serveMcp } from "../mcp/server";
 
-const HELP = `taskline — your work across workstreams and projects, in your Obsidian vault
+const HELP = `sublinear — your work across workstreams and projects, in your Obsidian vault
 
-Usage: taskline <command> [args] [--json] [--dir <workspace>] [--as <actor>]
+Usage: sublinear <command> [args] [--json] [--dir <workspace>] [--as <actor>]
 
 Orient
   status                          this week, due soon, live agent claims, inbox
@@ -50,13 +50,13 @@ Setup
   setup --vault <vault> [--no-mcp] [--no-global]
                                   one-shot machine setup: workspace, this CLI on PATH, Claude skill +
                                   Codex instructions, MCP server registered with claude/codex
-  init [--dir <folder>] [--key TL]
+  init [--dir <folder>] [--key SL]
   where                           which workspace and actor are in use
   skill [--print]                 print or install the Claude Code skill
   mcp                             run as an MCP server over stdio
   tools                           dump tool JSON schemas
 
-Quick-add tokens in titles: p1 #label @claude +project due:fri cycle:this ^TL-3 !TL-9 ~3 >todo
+Quick-add tokens in titles: p1 #label @claude +project due:fri cycle:this ^SL-3 !SL-9 ~3 >todo
 Dates: today tomorrow fri "next mon" +3d +2w eow eom 12/15 2026-12-15 · Cycles: this next last +2 2026-W50
 `;
 
@@ -123,23 +123,23 @@ async function main() {
   }
   if (cmd === "skill") {
     if (flags.print) return void process.stdout.write(SKILL);
-    const target = path.join(os.homedir(), ".claude", "skills", "taskline", "SKILL.md");
+    const target = path.join(os.homedir(), ".claude", "skills", "sublinear", "SKILL.md");
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, SKILL);
     console.log(`Installed Claude Code skill → ${target}`);
     return;
   }
   if (cmd === "init") {
-    const dir = path.resolve(str(flags.dir) ?? "Taskline");
+    const dir = path.resolve(str(flags.dir) ?? "Sublinear");
     const ws = new Workspace(new NodeFs(dir));
     const created = await ws.init(str(flags.key) ? { key: str(flags.key)!.toUpperCase() } : {});
-    console.log(created ? `Initialised Taskline workspace at ${dir}` : `Workspace already exists at ${dir}`);
+    console.log(created ? `Initialised Sublinear workspace at ${dir}` : `Workspace already exists at ${dir}`);
     return;
   }
   if (cmd === "setup") {
     const vault = str(flags.vault);
-    const dir = str(flags.dir) ? path.resolve(str(flags.dir)!) : vault ? path.join(path.resolve(vault), "Taskline") : locateWorkspace()?.dir;
-    if (!dir) throw new TasklineError("Pass --vault <path to your Obsidian vault>");
+    const dir = str(flags.dir) ? path.resolve(str(flags.dir)!) : vault ? path.join(path.resolve(vault), "Sublinear") : locateWorkspace()?.dir;
+    if (!dir) throw new SublinearError("Pass --vault <path to your Obsidian vault>");
     const report: Record<string, unknown> = { workspace: dir };
     const ws = new Workspace(new NodeFs(dir));
     report.workspaceCreated = await ws.init();
@@ -172,7 +172,7 @@ async function main() {
   };
   const id = () => {
     const v = pos.shift();
-    if (!v) throw new TasklineError(`Usage: taskline ${cmd} <id>`);
+    if (!v) throw new SublinearError(`Usage: sublinear ${cmd} <id>`);
     return v;
   };
 
@@ -185,26 +185,26 @@ async function main() {
       );
       return;
     case "status":
-      return call("taskline_status", {});
+      return call("sublinear_status", {});
     case "inbox":
-      return call("taskline_inbox", {});
+      return call("sublinear_inbox", {});
     case "projects":
-      return call("taskline_projects", { all: !!flags.all });
+      return call("sublinear_projects", { all: !!flags.all });
     case "week":
-      return call("taskline_week", { cycle: pos[0] ?? str(flags.cycle) });
+      return call("sublinear_week", { cycle: pos[0] ?? str(flags.cycle) });
     case "plan":
-      if (!pos.length) throw new TasklineError("Usage: taskline plan <id…> [--cycle next] [--due fri]");
-      return call("taskline_plan", { ids: pos, cycle: str(flags.cycle), due: str(flags.due) });
+      if (!pos.length) throw new SublinearError("Usage: sublinear plan <id…> [--cycle next] [--due fri]");
+      return call("sublinear_plan", { ids: pos, cycle: str(flags.cycle), due: str(flags.due) });
     case "report":
     case "standup":
-      return call("taskline_report", {
+      return call("sublinear_report", {
         style: flags.standup || cmd === "standup" ? "standup" : "weekly",
         since: str(flags.since),
         workstream: str(flags.workstream),
       });
     case "ls":
     case "list":
-      return call("taskline_list", {
+      return call("sublinear_list", {
         text: pos.join(" ") || undefined,
         status: csv(multi.status),
         assignee: flags.mine ? "me" : str(flags.assignee),
@@ -218,12 +218,12 @@ async function main() {
         limit: num(flags.limit),
       });
     case "show":
-      return call("taskline_show", { id: id() });
+      return call("sublinear_show", { id: id() });
     case "context":
     case "ctx":
-      return call("taskline_context", { id: id() });
+      return call("sublinear_context", { id: id() });
     case "next":
-      return call("taskline_next", {
+      return call("sublinear_next", {
         claim: !!flags.claim,
         include_backlog: !!flags.backlog,
         label: csv(multi.label),
@@ -232,35 +232,35 @@ async function main() {
       });
     case "claim":
     case "start":
-      return call("taskline_claim", { id: id(), minutes: num(flags.minutes), force: !!flags.force });
+      return call("sublinear_claim", { id: id(), minutes: num(flags.minutes), force: !!flags.force });
     case "heartbeat":
     case "hb":
-      return call("taskline_heartbeat", { id: id(), minutes: num(flags.minutes) });
+      return call("sublinear_heartbeat", { id: id(), minutes: num(flags.minutes) });
     case "release":
-      return call("taskline_release", { id: id(), status: str(flags.status) });
+      return call("sublinear_release", { id: id(), status: str(flags.status) });
     case "note":
     case "log": {
       const i = id();
-      return call("taskline_note", { id: i, text: textArg(pos.join(" ")) });
+      return call("sublinear_note", { id: i, text: textArg(pos.join(" ")) });
     }
     case "check": {
       const i = id();
-      return call("taskline_check", { id: i, item: pos.join(" "), unchecked: !!flags.uncheck });
+      return call("sublinear_check", { id: i, item: pos.join(" "), unchecked: !!flags.uncheck });
     }
     case "comment": {
       const i = id();
-      return call("taskline_comment", { id: i, body: textArg(pos.join(" ") || "-") });
+      return call("sublinear_comment", { id: i, body: textArg(pos.join(" ") || "-") });
     }
     case "done": {
       const i = id();
       const summary = textArg(str(flags.summary) ?? (pos.join(" ") || undefined));
-      if (!summary) throw new TasklineError('done needs --summary "what you did and where the output is"');
-      return call("taskline_done", { id: i, summary, links: multi.link, complete: !!flags.complete });
+      if (!summary) throw new SublinearError('done needs --summary "what you did and where the output is"');
+      return call("sublinear_done", { id: i, summary, links: multi.link, complete: !!flags.complete });
     }
     case "create":
     case "add":
     case "new":
-      return call("taskline_create", {
+      return call("sublinear_create", {
         title: pos.join(" "),
         description: textArg(str(flags.description)),
         status: str(flags.status),
@@ -280,7 +280,7 @@ async function main() {
     case "set":
     case "edit": {
       const i = id();
-      return call("taskline_update", {
+      return call("sublinear_update", {
         id: i,
         title: str(flags.title),
         status: str(flags.status),
@@ -304,10 +304,10 @@ async function main() {
     case "project":
     case "workstream": {
       const sub = pos.shift();
-      if (sub !== "add") throw new TasklineError(`Usage: taskline ${cmd} add <name> [--slug s]${cmd === "project" ? " [--ws w] [--target date]" : ""} [-d desc]`);
+      if (sub !== "add") throw new SublinearError(`Usage: sublinear ${cmd} add <name> [--slug s]${cmd === "project" ? " [--ws w] [--target date]" : ""} [-d desc]`);
       const name = pos.join(" ") || str(flags.name);
-      if (!name) throw new TasklineError(`${cmd} name required`);
-      return call("taskline_add_project", {
+      if (!name) throw new SublinearError(`${cmd} name required`);
+      return call("sublinear_add_project", {
         kind: cmd,
         name,
         slug: str(flags.slug),
@@ -319,17 +319,17 @@ async function main() {
     }
     case "call": {
       const tool = pos.shift()!;
-      return call(tool.startsWith("taskline_") ? tool : `taskline_${tool}`, JSON.parse(pos.join(" ") || "{}"));
+      return call(tool.startsWith("sublinear_") ? tool : `sublinear_${tool}`, JSON.parse(pos.join(" ") || "{}"));
     }
     default:
-      throw new TasklineError(`Unknown command "${cmd}". Run taskline help.`);
+      throw new SublinearError(`Unknown command "${cmd}". Run sublinear help.`);
   }
 }
 
 main().catch((e) => {
-  if (e instanceof TasklineError || e instanceof NoWorkspaceError) {
-    console.error(`taskline: ${e.message}`);
-    process.exit(e instanceof TasklineError && e.code === "conflict" ? 3 : 2);
+  if (e instanceof SublinearError || e instanceof NoWorkspaceError) {
+    console.error(`sublinear: ${e.message}`);
+    process.exit(e instanceof SublinearError && e.code === "conflict" ? 3 : 2);
   }
   console.error(e);
   process.exit(1);

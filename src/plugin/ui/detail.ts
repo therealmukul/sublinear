@@ -2,7 +2,7 @@ import { Component, MarkdownRenderer, Menu, Notice, setIcon } from "obsidian";
 import { agentPrompt } from "../../core/context";
 import { cycleLabel, daysUntil, dueLabel } from "../../core/dates";
 import { PRIORITY_LABELS, type Issue } from "../../core/types";
-import type TasklinePlugin from "../main";
+import type SublinearPlugin from "../main";
 import { avatar, displayName, isAgent, labelChip, priorityIcon, relTime, statusIcon } from "./icons";
 import { assigneeMenu, cycleMenu, dueMenu, IssueSuggestModal, labelMenu, priorityMenu, PromptModal, scopeMenu, statusMenu } from "./pickers";
 
@@ -18,7 +18,7 @@ export class IssueDetail {
   issueId: string | null = null;
 
   constructor(
-    private plugin: TasklinePlugin,
+    private plugin: SublinearPlugin,
     private el: HTMLElement,
     private onClose: () => void,
     private onNavigate: (id: string) => void,
@@ -51,7 +51,7 @@ export class IssueDetail {
     try {
       await fn();
     } catch (e) {
-      new Notice(`Taskline: ${(e as Error).message}`);
+      new Notice(`Sublinear: ${(e as Error).message}`);
     }
   }
 
@@ -119,7 +119,7 @@ export class IssueDetail {
       avatar(b, issue.assignee, { size: 20 });
       const t = b.createDiv({ cls: "tl-banner-text" });
       t.createDiv({ text: `Delegated to ${displayName(issue.assignee)}` });
-      t.createDiv({ cls: "tl-muted", text: "Waiting for the agent to pick it up (taskline next)." });
+      t.createDiv({ cls: "tl-muted", text: "Waiting for the agent to pick it up (sublinear next)." });
       const c = b.createEl("button", { text: "Copy launch command" });
       c.onclick = () => this.copy(this.plugin.launchCommand(issue), "Launch command");
     }
@@ -145,7 +145,7 @@ export class IssueDetail {
               await ws.comment(issue.id, body, this.me);
               await ws.update(issue.id, { status: ws.firstStatusOfType("unstarted") }, this.me);
             }),
-          { multiline: true, placeholder: "What should change? The agent sees this in `taskline inbox`.", cta: "Send back" },
+          { multiline: true, placeholder: "What should change? The agent sees this in `sublinear inbox`.", cta: "Send back" },
         ).open();
     }
 
@@ -366,7 +366,7 @@ export class IssueDetail {
       MarkdownRenderer.render(this.plugin.app, c.body, body, this.plugin.fullPath(issue.path), this.comp);
     }
     const composer = thread.createDiv({ cls: "tl-composer" });
-    const ta = composer.createEl("textarea", { attr: { rows: "3", placeholder: "Leave a comment… (⌘↵ to send). Agents read these via taskline inbox." } });
+    const ta = composer.createEl("textarea", { attr: { rows: "3", placeholder: "Leave a comment… (⌘↵ to send). Agents read these via sublinear inbox." } });
     ta.value = this.drafts.get(`comment:${issue.id}`) ?? "";
     ta.addEventListener("input", () => this.drafts.set(`comment:${issue.id}`, ta.value));
     const send = composer.createEl("button", { cls: "mod-cta", text: "Comment" });

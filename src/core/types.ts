@@ -1,5 +1,5 @@
 /**
- * Taskline core model — a personal work manager for a developer juggling
+ * Sublinear core model — a personal work manager for a developer juggling
  * several workstreams and projects at once.
  *
  *   Workstream  an ongoing area of responsibility ("Payments platform",
@@ -10,12 +10,12 @@
  *               can be planned into a weekly cycle and given a due date.
  *
  * Everything is plain Markdown with YAML frontmatter inside a vault folder
- * (default `Taskline/`), so it stays greppable, diffable and readable by any
+ * (default `Sublinear/`), so it stays greppable, diffable and readable by any
  * agent working in the vault — with or without Obsidian running.
  *
- *   Taskline/
- *     taskline.json             config (key prefix, statuses, labels, agents…)
- *     issues/TL-12.md           one file per issue
+ *   Sublinear/
+ *     sublinear.json             config (key prefix, statuses, labels, agents…)
+ *     issues/SL-12.md           one file per issue
  *     projects/stripe-v3.md     one file per project
  *     workstreams/payments.md   one file per workstream
  */
@@ -54,7 +54,7 @@ export interface AgentDef {
 
 export interface WorkspaceConfig {
   version: 1;
-  /** Issue key prefix, e.g. `TL` → TL-1, TL-2. */
+  /** Issue key prefix, e.g. `SL` → SL-1, SL-2. */
   key: string;
   statuses: StatusDef[];
   labels: LabelDef[];
@@ -78,7 +78,7 @@ export interface ActivityEntry {
 }
 
 export interface Issue {
-  /** e.g. `TL-12` */
+  /** e.g. `SL-12` */
   id: string;
   number: number;
   title: string;
@@ -112,7 +112,7 @@ export interface Issue {
   activity: ActivityEntry[];
   /** Any frontmatter keys we don't know about, preserved round-trip. */
   extra: Record<string, unknown>;
-  /** Workspace-relative path, e.g. `issues/TL-12.md`. */
+  /** Workspace-relative path, e.g. `issues/SL-12.md`. */
   path: string;
 }
 
@@ -161,7 +161,7 @@ export interface IssueFilter {
 
 export const DEFAULT_CONFIG: WorkspaceConfig = {
   version: 1,
-  key: "TL",
+  key: "SL",
   statuses: [
     { name: "Backlog", type: "backlog", color: "#95a2b3" },
     { name: "Todo", type: "unstarted", color: "#e2e2e2" },

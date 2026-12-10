@@ -4,14 +4,14 @@ import type { Priority, WorkspaceConfig } from "./types";
 /**
  * Parse Linear-ish quick-add syntax:
  *
- *   "Review Stripe RFC p2 #review +payments due:fri cycle:this @claude ^TL-3"
+ *   "Review Stripe RFC p2 #review +payments due:fri cycle:this @claude ^SL-3"
  *
  *   p0-p4 / !!!   priority        #label        labels
  *   @name         assignee (`@claude` resolves to `agent:claude` if configured)
  *   +slug         project or workstream (whichever exists)
  *   due:fri       due date (fri, tomorrow, +3d, eow, 12/15, 2026-12-15)
  *   cycle:this    plan into a week (this, next, +2, 2026-W50)
- *   ^TL-3         parent          !TL-9         blocked by
+ *   ^SL-3         parent          !SL-9         blocked by
  *   ~3            estimate        >status       status
  */
 export function parseQuickAdd(raw: string, cfg?: WorkspaceConfig): CreateIssueInput {

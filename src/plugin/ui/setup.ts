@@ -1,8 +1,8 @@
 import * as fs from "fs";
 import { Modal, Notice, Setting } from "obsidian";
-import SKILL from "../../../skills/taskline/SKILL.md";
+import SKILL from "../../../skills/sublinear/SKILL.md";
 import { CLAUDE_SKILL_PATH, cliInstalled, CLI_PATH, CODEX_AGENTS_PATH, installCli, installGlobalAgentFiles } from "../../agent/integrate";
-import type TasklinePlugin from "../main";
+import type SublinearPlugin from "../main";
 import { CLI_SOURCE } from "../cliSource";
 
 /**
@@ -11,7 +11,7 @@ import { CLI_SOURCE } from "../cliSource";
  * register the MCP server. (`npm run setup` does all of this in one go.)
  */
 export class AgentSetupModal extends Modal {
-  constructor(private plugin: TasklinePlugin) {
+  constructor(private plugin: SublinearPlugin) {
     super(plugin.app);
   }
 
@@ -31,11 +31,11 @@ export class AgentSetupModal extends Modal {
       text: "Claude Code and Codex can plan your week, capture tasks, write standups and do tasks for you. They work on the markdown files directly, so Obsidian doesn't need to be open.",
     });
 
-    contentEl.createEl("h4", { text: "1 · Install the taskline command" });
+    contentEl.createEl("h4", { text: "1 · Install the sublinear command" });
     const installed = cliInstalled();
     new Setting(contentEl)
       .setName(installed ? "Installed ✓" : "Not installed")
-      .setDesc(`Writes ${CLI_PATH}, a shim at ~/.local/bin/taskline, and makes this vault the default workspace.`)
+      .setDesc(`Writes ${CLI_PATH}, a shim at ~/.local/bin/sublinear, and makes this vault the default workspace.`)
       .addButton((b) =>
         b
           .setButtonText(installed ? "Reinstall / update" : "Install")
@@ -43,7 +43,7 @@ export class AgentSetupModal extends Modal {
           .onClick(() => {
             try {
               const r = installCli(CLI_SOURCE, wsDir);
-              new Notice(r.onPath ? "taskline installed" : `taskline installed at ${r.shim} — add ~/.local/bin to your PATH`, 8000);
+              new Notice(r.onPath ? "sublinear installed" : `sublinear installed at ${r.shim} — add ~/.local/bin to your PATH`, 8000);
               this.render();
             } catch (e) {
               new Notice(`Install failed: ${(e as Error).message}`);
@@ -51,7 +51,7 @@ export class AgentSetupModal extends Modal {
           }),
       );
 
-    contentEl.createEl("h4", { text: "2 · Teach your agents about Taskline" });
+    contentEl.createEl("h4", { text: "2 · Teach your agents about Sublinear" });
     const taught = fs.existsSync(CLAUDE_SKILL_PATH);
     new Setting(contentEl)
       .setName(taught ? "Installed ✓" : "Not installed")
@@ -70,18 +70,18 @@ export class AgentSetupModal extends Modal {
     contentEl.createEl("h4", { text: "3 · Register the MCP server" });
     contentEl.createEl("p", { cls: "tl-muted", text: "Run once in a terminal. The Claude and Codex desktop apps share this config." });
     const mcp = `node ${CLI_PATH} mcp`;
-    this.codeRow(contentEl, "Claude Code", `claude mcp add taskline -s user -- ${mcp}`);
-    this.codeRow(contentEl, "Codex", `codex mcp add taskline -- ${mcp}`);
+    this.codeRow(contentEl, "Claude Code", `claude mcp add sublinear -s user -- ${mcp}`);
+    this.codeRow(contentEl, "Codex", `codex mcp add sublinear -- ${mcp}`);
     this.codeRow(
       contentEl,
       "JSON (Cursor, others)",
-      JSON.stringify({ mcpServers: { taskline: { command: "node", args: [CLI_PATH, "mcp"] } } }, null, 2),
+      JSON.stringify({ mcpServers: { sublinear: { command: "node", args: [CLI_PATH, "mcp"] } } }, null, 2),
     );
 
     contentEl.createEl("h4", { text: "Try asking your agent" });
     this.codeRow(contentEl, "Plan", "What's on my plate this week? Plan the rest of it — anything overdue first.");
     this.codeRow(contentEl, "Capture", "Add a task to review Priya's design doc by Thursday under the Payments workstream.");
-    this.codeRow(contentEl, "Report", "Write my standup from Taskline.");
+    this.codeRow(contentEl, "Report", "Write my standup from Sublinear.");
   }
 
   private codeRow(parent: HTMLElement, label: string, code: string) {

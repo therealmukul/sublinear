@@ -7,7 +7,7 @@ import { registerClaudeDesktop } from "../src/agent/integrate";
 
 /** End-to-end tests against the built binaries (run `npm run build` first). */
 const ROOT = path.resolve(__dirname, "..");
-const CLI = path.join(ROOT, "dist", "taskline.cjs");
+const CLI = path.join(ROOT, "dist", "sublinear.cjs");
 
 let tmp: string;
 let vault: string;
@@ -16,24 +16,24 @@ let wsDir: string;
 function tl(args: string[], actor = "agent:claude"): string {
   return execFileSync("node", [CLI, ...args], {
     cwd: vault,
-    env: { ...process.env, TASKLINE_ACTOR: actor, CLAUDECODE: "", TASKLINE_DIR: "" },
+    env: { ...process.env, SUBLINEAR_ACTOR: actor, CLAUDECODE: "", SUBLINEAR_DIR: "" },
     encoding: "utf8",
   });
 }
 
 beforeAll(() => {
   if (!fs.existsSync(CLI)) throw new Error("Run `npm run build` before the agent tests");
-  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "taskline-")));
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sublinear-")));
   fs.mkdirSync(path.join(tmp, "vault", ".obsidian"), { recursive: true });
   fs.writeFileSync(path.join(tmp, "vault", "Design.md"), "# Design\nUse optimistic locking.");
   vault = path.join(tmp, "vault");
-  wsDir = path.join(vault, "Taskline");
+  wsDir = path.join(vault, "Sublinear");
   execFileSync("node", [CLI, "init", "--dir", wsDir]);
   tl(["workstream", "add", "Payments platform", "--slug", "payments", "-d", "Billing and invoicing."], "mukul");
   tl(["project", "add", "Stripe v3", "--slug", "api", "--ws", "payments", "--target", "2027-03-31"], "mukul");
 });
 
-describe("taskline CLI", () => {
+describe("sublinear CLI", () => {
   it("shows the workstream → project structure", () => {
     const out = tl(["projects"]);
     expect(out).toMatch(/payments\s+Payments platform/);
@@ -88,9 +88,9 @@ describe("taskline CLI", () => {
   });
 });
 
-describe("taskline MCP server", () => {
+describe("sublinear MCP server", () => {
   it("speaks JSON-RPC over stdio", async () => {
-    const child = spawn("node", [CLI, "mcp"], { cwd: vault, env: { ...process.env, TASKLINE_ACTOR: "", TASKLINE_DIR: "" } });
+    const child = spawn("node", [CLI, "mcp"], { cwd: vault, env: { ...process.env, SUBLINEAR_ACTOR: "", SUBLINEAR_DIR: "" } });
     const lines: any[] = [];
     let buf = "";
     child.stdout.on("data", (d) => {
@@ -105,17 +105,17 @@ describe("taskline MCP server", () => {
     send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", clientInfo: { name: "claude-code" }, capabilities: {} } });
     send({ jsonrpc: "2.0", method: "notifications/initialized" });
     send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "taskline_create", arguments: { title: "From MCP #chore" } } });
-    send({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "taskline_show", arguments: { id: "TL-404" } } });
+    send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "sublinear_create", arguments: { title: "From MCP #chore" } } });
+    send({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "sublinear_show", arguments: { id: "SL-404" } } });
     send({ jsonrpc: "2.0", id: 5, method: "bogus" });
     await new Promise((r) => setTimeout(r, 800));
     child.stdin.end();
     await new Promise((r) => child.on("close", r));
 
     const byId = Object.fromEntries(lines.map((l) => [l.id, l]));
-    expect(byId[1].result.serverInfo.name).toBe("taskline");
-    expect(byId[2].result.tools.map((t: any) => t.name)).toEqual(expect.arrayContaining(["taskline_week", "taskline_plan", "taskline_report", "taskline_add_project"]));
-    expect(byId[3].result.content[0].text).toMatch(/Created TL-\d+/);
+    expect(byId[1].result.serverInfo.name).toBe("sublinear");
+    expect(byId[2].result.tools.map((t: any) => t.name)).toEqual(expect.arrayContaining(["sublinear_week", "sublinear_plan", "sublinear_report", "sublinear_add_project"]));
+    expect(byId[3].result.content[0].text).toMatch(/Created SL-\d+/);
     expect(byId[4].result.isError).toBe(true);
     expect(byId[5].error.code).toBe(-32601);
 
@@ -134,9 +134,9 @@ describe("Claude desktop registration", () => {
     const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
     expect(cfg.preferences).toEqual({ theme: "dark" });
     expect(cfg.mcpServers.other).toEqual({ command: "x" });
-    expect(cfg.mcpServers.taskline.command).toBe("/abs/node");
-    expect(cfg.mcpServers.taskline.args.at(-1)).toBe("mcp");
-    expect(JSON.parse(fs.readFileSync(file + ".taskline-backup", "utf8")).mcpServers.taskline).toBeUndefined();
+    expect(cfg.mcpServers.sublinear.command).toBe("/abs/node");
+    expect(cfg.mcpServers.sublinear.args.at(-1)).toBe("mcp");
+    expect(JSON.parse(fs.readFileSync(file + ".sublinear-backup", "utf8")).mcpServers.sublinear).toBeUndefined();
     expect(registerClaudeDesktop("/abs/node", file).status).toBe("already registered");
     expect(registerClaudeDesktop("/new/node", file).status).toBe("updated");
     expect(registerClaudeDesktop("/abs/node", path.join(dir, "missing", "c.json")).status).toBe("not installed");

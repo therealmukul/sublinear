@@ -1,10 +1,10 @@
 import { MarkdownRenderChild, setIcon } from "obsidian";
 import type { IssueFilter, Priority, StatusType } from "../../core/types";
-import type TasklinePlugin from "../main";
+import type SublinearPlugin from "../main";
 import { avatar, labelChip, priorityIcon, statusIcon } from "./icons";
 
 /**
- * ```taskline
+ * ```sublinear
  * status: todo, in progress
  * assignee: me
  * label: bug
@@ -73,8 +73,8 @@ export function parseEmbedQuery(src: string, me: string): { filter: IssueFilter;
   return { filter, limit, title };
 }
 
-export class TasklineEmbed extends MarkdownRenderChild {
-  constructor(el: HTMLElement, private plugin: TasklinePlugin, private src: string) {
+export class SublinearEmbed extends MarkdownRenderChild {
+  constructor(el: HTMLElement, private plugin: SublinearPlugin, private src: string) {
     super(el);
   }
 
@@ -92,7 +92,7 @@ export class TasklineEmbed extends MarkdownRenderChild {
     el.empty();
     el.addClass("tl-embed");
     if (!this.plugin.ready) {
-      el.createDiv({ cls: "tl-muted", text: "Taskline workspace not initialised." });
+      el.createDiv({ cls: "tl-muted", text: "Sublinear workspace not initialised." });
       return;
     }
     const ws = this.plugin.ws;
@@ -102,7 +102,7 @@ export class TasklineEmbed extends MarkdownRenderChild {
       const issues = ws.query(q.filter);
       const head = el.createDiv({ cls: "tl-embed-head" });
       setIcon(head.createSpan(), "list-todo");
-      head.createSpan({ text: q.title ?? "Taskline" });
+      head.createSpan({ text: q.title ?? "Sublinear" });
       head.createSpan({ cls: "tl-group-count", text: String(issues.length) });
       if (!issues.length) el.createDiv({ cls: "tl-muted tl-pad", text: "No matching issues." });
       for (const i of issues.slice(0, q.limit)) {
@@ -118,7 +118,7 @@ export class TasklineEmbed extends MarkdownRenderChild {
       }
       if (issues.length > q.limit) el.createDiv({ cls: "tl-muted tl-pad", text: `… ${issues.length - q.limit} more` });
     } catch (e) {
-      el.createDiv({ cls: "tl-muted", text: `Taskline query error: ${(e as Error).message}` });
+      el.createDiv({ cls: "tl-muted", text: `Sublinear query error: ${(e as Error).message}` });
     }
   }
 }

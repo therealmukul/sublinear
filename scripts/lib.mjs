@@ -40,9 +40,9 @@ export function isVault(dir) {
   return fs.existsSync(path.join(dir, ".obsidian"));
 }
 
-/** Copy the built plugin into <vault>/.obsidian/plugins/taskline and optionally enable it. */
+/** Copy the built plugin into <vault>/.obsidian/plugins/sublinear and optionally enable it. */
 export function installPlugin(vault, { enable = true } = {}) {
-  const dest = path.join(vault, ".obsidian", "plugins", "taskline");
+  const dest = path.join(vault, ".obsidian", "plugins", "sublinear");
   fs.mkdirSync(dest, { recursive: true });
   for (const f of ["main.js", "manifest.json", "styles.css"]) {
     const src = path.join(ROOT, f);
@@ -57,7 +57,7 @@ export function installPlugin(vault, { enable = true } = {}) {
     } catch {
       /* first community plugin */
     }
-    if (!list.includes("taskline")) list.push("taskline");
+    if (!list.includes("sublinear")) list.push("sublinear");
     fs.writeFileSync(file, JSON.stringify(list, null, 2));
   }
   return dest;

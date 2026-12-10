@@ -5,7 +5,7 @@ import { runTool, TOOLS } from "../agent/tools";
 /**
  * A dependency-free MCP server (JSON-RPC 2.0 over newline-delimited stdio).
  *
- *   claude mcp add taskline -- taskline mcp
+ *   claude mcp add sublinear -- sublinear mcp
  *
  * The workspace is re-read on every tool call, so edits made in Obsidian (or
  * by another agent) are always visible.
@@ -13,10 +13,10 @@ import { runTool, TOOLS } from "../agent/tools";
 
 const VERSION = "0.1.0";
 
-const INSTRUCTIONS = `Taskline is the user's personal work manager: every task across their workstreams (ongoing areas like "Payments platform" or "On-call") and projects (finite efforts with target dates), stored as markdown in their Obsidian vault.
+const INSTRUCTIONS = `Sublinear is the user's personal work manager: every task across their workstreams (ongoing areas like "Payments platform" or "On-call") and projects (finite efforts with target dates), stored as markdown in their Obsidian vault.
 Use it whenever the user talks about their tasks, week, priorities, deadlines, standups or status updates.
-Orient with taskline_status and taskline_projects. Capture with taskline_create, always under the right project/workstream, with a due date or cycle when one is mentioned. Plan with taskline_week and taskline_plan. Summarise with taskline_report (standup or weekly).
-When you do a task yourself: taskline_context → taskline_claim → work (taskline_note for progress; put drafts in vault notes and [[link]] them) → taskline_done with a summary (moves to In Review for the user). Ask questions with taskline_comment and stop.`;
+Orient with sublinear_status and sublinear_projects. Capture with sublinear_create, always under the right project/workstream, with a due date or cycle when one is mentioned. Plan with sublinear_week and sublinear_plan. Summarise with sublinear_report (standup or weekly).
+When you do a task yourself: sublinear_context → sublinear_claim → work (sublinear_note for progress; put drafts in vault notes and [[link]] them) → sublinear_done with a summary (moves to In Review for the user). Ask questions with sublinear_comment and stop.`;
 
 type Json = Record<string, any>;
 
@@ -42,7 +42,7 @@ export async function serveMcp(opts: SessionOpts = {}): Promise<void> {
         return reply(id, {
           protocolVersion: params?.protocolVersion ?? "2025-06-18",
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "taskline", version: VERSION },
+          serverInfo: { name: "sublinear", version: VERSION },
           instructions: INSTRUCTIONS,
         });
       case "ping":
@@ -55,7 +55,7 @@ export async function serveMcp(opts: SessionOpts = {}): Promise<void> {
         try {
           const ctx = await openSession({
             ...opts,
-            actor: opts.actor || process.env.TASKLINE_ACTOR || clientActor,
+            actor: opts.actor || process.env.SUBLINEAR_ACTOR || clientActor,
           });
           const res = await runTool(ctx, params?.name, params?.arguments ?? {});
           return reply(id, { content: [{ type: "text", text: res.text }] });

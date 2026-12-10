@@ -5,7 +5,7 @@ import type { ActivityEntry, Comment, Issue, Priority, Project, Workstream } fro
  * Issue file format:
  *
  *   ---
- *   id: TL-12
+ *   id: SL-12
  *   status: In Progress
  *   priority: 2
  *   assignee: agent:claude

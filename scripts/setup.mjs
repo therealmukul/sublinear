@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * One-shot setup: build, install the plugin into a vault, create the
- * workspace, install the `taskline` CLI, teach Claude Code + Codex about it
+ * workspace, install the `sublinear` CLI, teach Claude Code + Codex about it
  * globally, and register the MCP server.
  *
  *   npm run setup -- --vault ~/path/to/vault
@@ -63,12 +63,12 @@ step("Setting up the workspace and AI agents");
 const cliArgs = ["setup", "--vault", vault];
 if (flag("--no-mcp")) cliArgs.push("--no-mcp");
 if (flag("--no-global")) cliArgs.push("--no-global");
-execFileSync(process.execPath, [path.join(ROOT, "dist", "taskline.cjs"), ...cliArgs], { stdio: "inherit" });
+execFileSync(process.execPath, [path.join(ROOT, "dist", "sublinear.cjs"), ...cliArgs], { stdio: "inherit" });
 
 console.log(`
 Done. Next:
   1. ${obsidianRunning() ? "Restart Obsidian (it is running and won't load the plugin until it restarts)." : "Open the vault in Obsidian."}
-     If Taskline doesn't appear: Settings → Community plugins → Turn on community plugins, then enable Taskline.
-  2. Click the ✓ "Open Taskline" ribbon icon (or Cmd/Ctrl+P → "Taskline: Open").
+     If Sublinear doesn't appear: Settings → Community plugins → Turn on community plugins, then enable Sublinear.
+  2. Click the ✓ "Open Sublinear" ribbon icon (or Cmd/Ctrl+P → "Sublinear: Open").
   3. Restart running Claude Code / Codex sessions and quit + reopen the Claude desktop app,
-     then try: "What's on my plate this week?" or "Set up my workstreams in Taskline."`);
+     then try: "What's on my plate this week?" or "Set up my workstreams in Sublinear."`);

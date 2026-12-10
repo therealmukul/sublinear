@@ -12,11 +12,11 @@ export interface SessionOpts {
 export class NoWorkspaceError extends Error {
   constructor() {
     super(
-      "No Taskline workspace found.\n" +
-        "  • In Obsidian: run \"Taskline: Link a code repository\" to write a .taskline.json here, or\n" +
-        "  • run `taskline link --dir <vault>/Taskline` in this repo, or\n" +
-        "  • set TASKLINE_DIR=<vault>/Taskline, or\n" +
-        "  • run `taskline init --dir <folder>` to start a new workspace.",
+      "No Sublinear workspace found.\n" +
+        "  • In Obsidian: run \"Sublinear: Link a code repository\" to write a .sublinear.json here, or\n" +
+        "  • run `sublinear link --dir <vault>/Sublinear` in this repo, or\n" +
+        "  • set SUBLINEAR_DIR=<vault>/Sublinear, or\n" +
+        "  • run `sublinear init --dir <folder>` to start a new workspace.",
     );
   }
 }

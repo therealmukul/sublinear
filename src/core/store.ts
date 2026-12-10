@@ -23,10 +23,10 @@ import {
 
 /**
  * Minimal filesystem the store needs. Paths are relative to the workspace
- * root (the `Taskline/` folder). Implemented over Node `fs` for the CLI/MCP
+ * root (the `Sublinear/` folder). Implemented over Node `fs` for the CLI/MCP
  * server and over the Obsidian vault adapter inside the plugin.
  */
-export interface TasklineFs {
+export interface SublinearFs {
   read(path: string): Promise<string>;
   write(path: string, data: string): Promise<void>;
   /** Create only if absent. Resolves false when the file already exists. */
@@ -37,7 +37,7 @@ export interface TasklineFs {
   mkdir(dir: string): Promise<void>;
 }
 
-export class TasklineError extends Error {
+export class SublinearError extends Error {
   constructor(message: string, public code: "not_found" | "conflict" | "invalid" = "invalid") {
     super(message);
   }
@@ -73,7 +73,7 @@ export type IssuePatch = Partial<
 export const ISSUES_DIR = "issues";
 export const PROJECTS_DIR = "projects";
 export const WORKSTREAMS_DIR = "workstreams";
-export const CONFIG_FILE = "taskline.json";
+export const CONFIG_FILE = "sublinear.json";
 
 const PRIORITY_SORT = (p: Priority) => (p === 0 ? 5 : p);
 
@@ -83,7 +83,7 @@ export class Workspace {
   private projects = new Map<string, Project>();
   private workstreams = new Map<string, Workstream>();
 
-  constructor(public fs: TasklineFs, public now: () => Date = () => new Date()) {}
+  constructor(public fs: SublinearFs, public now: () => Date = () => new Date()) {}
 
   // ───────────────────────────── loading ─────────────────────────────
 
@@ -184,7 +184,7 @@ export class Workspace {
     if (aliases[q]) return this.firstStatusOfType(aliases[q]);
     const partial = this.config.statuses.find((s) => s.name.toLowerCase().includes(q));
     if (partial) return partial.name;
-    throw new TasklineError(
+    throw new SublinearError(
       `Unknown status "${input}". Valid: ${this.config.statuses.map((s) => s.name).join(", ")}`,
     );
   }
@@ -210,7 +210,7 @@ export class Workspace {
 
   require(id: string): Issue {
     const issue = this.get(id);
-    if (!issue) throw new TasklineError(`Issue ${id} not found`, "not_found");
+    if (!issue) throw new SublinearError(`Issue ${id} not found`, "not_found");
     return issue;
   }
 
@@ -258,8 +258,8 @@ export class Workspace {
     const q = input.toLowerCase();
     const p = this.allProjects().find((x) => x.slug.toLowerCase() === q || x.name.toLowerCase() === q);
     if (p) return p.slug;
-    throw new TasklineError(
-      `Unknown project "${input}". Known: ${this.allProjects().map((x) => x.slug).join(", ") || "none"} (create one with \`taskline project add\`).`,
+    throw new SublinearError(
+      `Unknown project "${input}". Known: ${this.allProjects().map((x) => x.slug).join(", ") || "none"} (create one with \`sublinear project add\`).`,
       "not_found",
     );
   }
@@ -268,8 +268,8 @@ export class Workspace {
     const q = input.toLowerCase();
     const w = this.allWorkstreams().find((x) => x.slug.toLowerCase() === q || x.name.toLowerCase() === q);
     if (w) return w.slug;
-    throw new TasklineError(
-      `Unknown workstream "${input}". Known: ${this.allWorkstreams().map((x) => x.slug).join(", ") || "none"} (create one with \`taskline workstream add\`).`,
+    throw new SublinearError(
+      `Unknown workstream "${input}". Known: ${this.allWorkstreams().map((x) => x.slug).join(", ") || "none"} (create one with \`sublinear workstream add\`).`,
       "not_found",
     );
   }
@@ -426,7 +426,7 @@ export class Workspace {
     try {
       return resolveCycle(v, this.now());
     } catch (e) {
-      throw new TasklineError((e as Error).message);
+      throw new SublinearError((e as Error).message);
     }
   }
 
@@ -434,7 +434,7 @@ export class Workspace {
     try {
       return parseDue(v, this.now());
     } catch (e) {
-      throw new TasklineError((e as Error).message);
+      throw new SublinearError((e as Error).message);
     }
   }
 
@@ -461,18 +461,18 @@ export class Workspace {
   private validateRefs(input: { parent?: string; blockedBy?: string[] }, self?: string): void {
     if (input.parent) {
       const p = this.normaliseId(input.parent);
-      if (p === self) throw new TasklineError("An issue cannot be its own parent");
+      if (p === self) throw new SublinearError("An issue cannot be its own parent");
       this.require(p);
     }
     for (const b of input.blockedBy ?? []) {
       const id = this.normaliseId(b);
-      if (id === self) throw new TasklineError("An issue cannot block itself");
+      if (id === self) throw new SublinearError("An issue cannot block itself");
       this.require(id);
     }
   }
 
   async create(input: CreateIssueInput, actor: string): Promise<Issue> {
-    if (!input.title?.trim()) throw new TasklineError("Title is required");
+    if (!input.title?.trim()) throw new SublinearError("Title is required");
     this.validateRefs(input);
     const scope = this.resolveScope(input.project, input.workstream);
     const project = scope.project;
@@ -521,7 +521,7 @@ export class Workspace {
       }
       await this.reloadIssueFile(path);
     }
-    throw new TasklineError("Could not allocate an issue number", "conflict");
+    throw new SublinearError("Could not allocate an issue number", "conflict");
   }
 
   async update(id: string, patch: IssuePatch, actor: string): Promise<Issue> {
@@ -581,7 +581,7 @@ export class Workspace {
   }
 
   async comment(id: string, body: string, actor: string): Promise<Issue> {
-    if (!body.trim()) throw new TasklineError("Comment body is required");
+    if (!body.trim()) throw new SublinearError("Comment body is required");
     const issue = await this.fresh(id);
     issue.comments.push({ author: actor, at: this.stamp(), body: body.trim() });
     issue.updated = this.stamp();
@@ -604,14 +604,14 @@ export class Workspace {
   async claim(id: string, actor: string, opts: { minutes?: number; force?: boolean } = {}): Promise<Issue> {
     const issue = await this.fresh(id);
     if (this.isLeaseActive(issue) && issue.claimedBy !== actor && !opts.force) {
-      throw new TasklineError(
+      throw new SublinearError(
         `${issue.id} is claimed by ${issue.claimedBy} until ${issue.leaseUntil}. Pick another issue or pass force.`,
         "conflict",
       );
     }
     if (this.isBlocked(issue) && !opts.force) {
       const open = this.blockers(issue).filter((b) => !this.isClosed(b)).map((b) => b.id);
-      throw new TasklineError(`${issue.id} is blocked by ${open.join(", ")}`, "conflict");
+      throw new SublinearError(`${issue.id} is blocked by ${open.join(", ")}`, "conflict");
     }
     const minutes = opts.minutes ?? this.config.leaseMinutes;
     const wasClaimedBy = issue.claimedBy;
@@ -635,7 +635,7 @@ export class Workspace {
   /** Extend an existing claim; agents should call this periodically on long tasks. */
   async heartbeat(id: string, actor: string, minutes?: number): Promise<Issue> {
     const issue = await this.fresh(id);
-    if (issue.claimedBy !== actor) throw new TasklineError(`${issue.id} is not claimed by ${actor}`, "conflict");
+    if (issue.claimedBy !== actor) throw new SublinearError(`${issue.id} is not claimed by ${actor}`, "conflict");
     issue.leaseUntil = new Date(this.now().getTime() + (minutes ?? this.config.leaseMinutes) * 60_000).toISOString();
     return this.persist(issue);
   }
@@ -661,12 +661,12 @@ export class Workspace {
     const boxes = lines
       .map((l, idx) => ({ l, idx, m: l.match(/^(\s*[-*] \[)( |x|X)(\] )(.*)$/) }))
       .filter((b) => b.m);
-    if (!boxes.length) throw new TasklineError(`${issue.id} has no checklist items`);
+    if (!boxes.length) throw new SublinearError(`${issue.id} has no checklist items`);
     const target =
       typeof item === "number" || /^\d+$/.test(String(item))
         ? boxes[Number(item) - 1]
         : boxes.find((b) => b.m![4].toLowerCase().includes(String(item).toLowerCase()));
-    if (!target) throw new TasklineError(`No checklist item matching "${item}" in ${issue.id}`, "not_found");
+    if (!target) throw new SublinearError(`No checklist item matching "${item}" in ${issue.id}`, "not_found");
     const m = target.m!;
     lines[target.idx] = `${m[1]}${checked ? "x" : " "}${m[3]}${m[4]}`;
     issue.description = lines.join("\n");
@@ -691,7 +691,7 @@ export class Workspace {
     return full;
   }
 
-  /** Summary counts per status type — used by dashboards and `taskline status`. */
+  /** Summary counts per status type — used by dashboards and `sublinear status`. */
   stats(filter: IssueFilter = {}): Record<StatusType, number> & { total: number; agentsActive: number } {
     const out = { backlog: 0, unstarted: 0, started: 0, review: 0, completed: 0, canceled: 0, total: 0, agentsActive: 0 };
     for (const i of this.query(filter)) {

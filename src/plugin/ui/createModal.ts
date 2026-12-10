@@ -3,7 +3,7 @@ import { parseQuickAdd } from "../../core/quickadd";
 import type { CreateIssueInput } from "../../core/store";
 import { cycleLabel, dueLabel, parseDue, resolveCycle } from "../../core/dates";
 import { PRIORITY_LABELS, type Priority } from "../../core/types";
-import type TasklinePlugin from "../main";
+import type SublinearPlugin from "../main";
 import { avatar, displayName, labelChip, priorityIcon, statusIcon } from "./icons";
 import { assigneeMenu, cycleMenu, dueMenu, IssueSuggestModal, labelMenu, priorityMenu, scopeMenu, statusMenu } from "./pickers";
 
@@ -15,7 +15,7 @@ export class CreateIssueModal extends Modal {
   private props: CreateIssueInput;
   private createMore = false;
 
-  constructor(private plugin: TasklinePlugin, defaults: Partial<CreateIssueInput> = {}) {
+  constructor(private plugin: SublinearPlugin, defaults: Partial<CreateIssueInput> = {}) {
     super(plugin.app);
     this.props = { title: "", labels: [], blockedBy: [], ...defaults };
   }
@@ -206,7 +206,7 @@ export class CreateIssueModal extends Modal {
           this.render();
         } else this.close();
       } catch (e) {
-        new Notice(`Taskline: ${(e as Error).message}`);
+        new Notice(`Sublinear: ${(e as Error).message}`);
       }
     };
     submit.addEventListener("click", doCreate);

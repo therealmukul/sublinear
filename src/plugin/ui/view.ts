@@ -1,12 +1,12 @@
 import { ItemView, Menu, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
 import { cycleLabel, daysUntil, dueLabel, parseDue, shiftCycle, ymd } from "../../core/dates";
 import { PRIORITY_LABELS, type Issue, type Priority } from "../../core/types";
-import type TasklinePlugin from "../main";
+import type SublinearPlugin from "../main";
 import { IssueDetail } from "./detail";
 import { avatar, displayName, isAgent, labelChip, priorityIcon, relTime, statusIcon } from "./icons";
 import { assigneeMenu, labelMenu, priorityMenu, PromptModal, statusMenu } from "./pickers";
 
-export const VIEW_TYPE = "taskline-view";
+export const VIEW_TYPE = "sublinear-view";
 
 type Scope =
   | "inbox" | "today" | "week" | "upcoming" | "active" | "backlog" | "all" | "agents" | "review"
@@ -25,7 +25,7 @@ interface ViewState {
   selected?: string;
 }
 
-export class TasklineView extends ItemView {
+export class SublinearView extends ItemView {
   state: ViewState = { scope: "week", layout: "list", groupBy: "status", showClosed: false, navCollapsed: false, weekOffset: 0 };
   private filter = "";
   private collapsed = new Set<string>();
@@ -37,7 +37,7 @@ export class TasklineView extends ItemView {
   private detailStale = false;
   private renderTimer: number | null = null;
 
-  constructor(leaf: WorkspaceLeaf, private plugin: TasklinePlugin) {
+  constructor(leaf: WorkspaceLeaf, private plugin: SublinearPlugin) {
     super(leaf);
   }
 
@@ -45,7 +45,7 @@ export class TasklineView extends ItemView {
     return VIEW_TYPE;
   }
   getDisplayText() {
-    return "Taskline";
+    return "Sublinear";
   }
   getIcon() {
     return "list-todo";
@@ -140,7 +140,7 @@ export class TasklineView extends ItemView {
     this.mainEl.empty();
     const box = this.mainEl.createDiv({ cls: "tl-onboarding" });
     setIcon(box.createDiv({ cls: "tl-onboarding-icon" }), "list-todo");
-    box.createEl("h2", { text: "Welcome to Taskline" });
+    box.createEl("h2", { text: "Welcome to Sublinear" });
     box.createEl("p", {
       text: `Track all your work across workstreams and projects — planned by week, with due dates, standups and status reports. Everything is markdown in "${this.plugin.settings.folder}/", and your AI agents (Claude, Codex) can read, plan and update it with you.`,
     });
@@ -160,7 +160,7 @@ export class TasklineView extends ItemView {
     nav.empty();
     const head = nav.createDiv({ cls: "tl-nav-head" });
     head.createSpan({ cls: "tl-key-badge", text: ws.config.key });
-    head.createSpan({ cls: "tl-nav-title", text: "Taskline" });
+    head.createSpan({ cls: "tl-nav-title", text: "Sublinear" });
     head.createDiv({ cls: "tl-spacer" });
     const newBtn = head.createEl("button", { cls: "tl-icon-btn clickable-icon", attr: { "aria-label": "New issue (C)" } });
     setIcon(newBtn, "square-pen");
@@ -566,7 +566,7 @@ export class TasklineView extends ItemView {
       await fn();
       this.scheduleRender();
     } catch (e) {
-      new Notice(`Taskline: ${(e as Error).message}`);
+      new Notice(`Sublinear: ${(e as Error).message}`);
     }
   }
 
@@ -593,7 +593,7 @@ export class TasklineView extends ItemView {
       body.addEventListener("drop", (e) => {
         e.preventDefault();
         col.removeClass("is-drop");
-        const id = e.dataTransfer?.getData("text/taskline-id");
+        const id = e.dataTransfer?.getData("text/sublinear-id");
         if (id && ws.get(id)?.status !== s.name) this.mutate(() => ws.update(id, { status: s.name }, this.plugin.me));
       });
       for (const issue of items) {
@@ -603,7 +603,7 @@ export class TasklineView extends ItemView {
         card.dataset.id = issue.id;
         card.draggable = true;
         card.addEventListener("dragstart", (e) => {
-          e.dataTransfer?.setData("text/taskline-id", issue.id);
+          e.dataTransfer?.setData("text/sublinear-id", issue.id);
           card.addClass("is-dragging");
         });
         card.addEventListener("dragend", () => card.removeClass("is-dragging"));

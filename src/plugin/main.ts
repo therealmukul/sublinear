@@ -8,19 +8,19 @@ import { buildReport } from "../core/report";
 import { CONFIG_FILE, ISSUES_DIR, slugify, Workspace, type CreateIssueInput } from "../core/store";
 import type { Issue } from "../core/types";
 import { ObsidianFs } from "./obsidianFs";
-import { DEFAULT_SETTINGS, TasklineSettingTab, type TasklineSettings } from "./settings";
+import { DEFAULT_SETTINGS, SublinearSettingTab, type SublinearSettings } from "./settings";
 import { CreateIssueModal } from "./ui/createModal";
-import { TasklineEmbed } from "./ui/embed";
+import { SublinearEmbed } from "./ui/embed";
 import { IssueSuggestModal, PromptModal, ScopeSuggestModal, statusMenu } from "./ui/pickers";
 import { AgentSetupModal } from "./ui/setup";
-import { TasklineView, VIEW_TYPE } from "./ui/view";
+import { SublinearView, VIEW_TYPE } from "./ui/view";
 
-export default class TasklinePlugin extends Plugin {
-  declare settings: TasklineSettings;
+export default class SublinearPlugin extends Plugin {
+  declare settings: SublinearSettings;
   fs!: ObsidianFs;
   ws!: Workspace;
   ready = false;
-  embeds = new Set<TasklineEmbed>();
+  embeds = new Set<SublinearEmbed>();
   private statusBar?: HTMLElement;
   private changeTimer: number | null = null;
   private reloadTimer: number | null = null;
@@ -34,15 +34,15 @@ export default class TasklinePlugin extends Plugin {
     this.fs = new ObsidianFs(this.app, this.settings.folder);
     this.ws = new Workspace(this.fs);
 
-    this.registerView(VIEW_TYPE, (leaf) => new TasklineView(leaf, this));
-    this.addRibbonIcon("list-todo", "Open Taskline", () => this.activateView());
-    this.addSettingTab(new TasklineSettingTab(this.app, this));
+    this.registerView(VIEW_TYPE, (leaf) => new SublinearView(leaf, this));
+    this.addRibbonIcon("list-todo", "Open Sublinear", () => this.activateView());
+    this.addSettingTab(new SublinearSettingTab(this.app, this));
     this.statusBar = this.addStatusBarItem();
     this.statusBar.addClass("tl-statusbar", "mod-clickable");
     this.statusBar.onclick = () => this.activateView("today");
 
-    this.registerMarkdownCodeBlockProcessor("taskline", (src, el, ctx) => {
-      ctx.addChild(new TasklineEmbed(el, this, src));
+    this.registerMarkdownCodeBlockProcessor("sublinear", (src, el, ctx) => {
+      ctx.addChild(new SublinearEmbed(el, this, src));
     });
 
     this.registerCommands();
@@ -83,7 +83,7 @@ export default class TasklinePlugin extends Plugin {
     this.ready = true;
     if (fresh && sample) await this.seedSample();
     this.changed();
-    new Notice(`Taskline workspace ready in ${this.settings.folder}/`);
+    new Notice(`Sublinear workspace ready in ${this.settings.folder}/`);
   }
 
   /** A small, realistic starting point: two workstreams, a project, a planned week. */
@@ -116,20 +116,20 @@ export default class TasklinePlugin extends Plugin {
     });
     const welcome = await ws.create(
       {
-        title: "Get to know Taskline 👋",
+        title: "Get to know Sublinear 👋",
         priority: 2,
         assignee: me,
         cycle: cur,
         due: parseDue("+2d", now),
         workstream: "team",
         description: [
-          "Taskline keeps all your work — across workstreams and projects — in one place, planned week by week.",
+          "Sublinear keeps all your work — across workstreams and projects — in one place, planned week by week.",
           "",
           "- [ ] Press **C** to capture a task (try `Review RFC p2 +platform due:fri cycle:this`)",
           "- [ ] Look at **Today**, **This week** and **Upcoming** in the sidebar",
           "- [ ] Select a task and press **W** (plan this week), **N** (next week) or **U** (due date)",
           "- [ ] Click **Connect AI agents** and ask Claude or Codex: *What's on my plate this week?*",
-          "- [ ] Embed a live list in your daily note with a ```taskline code block",
+          "- [ ] Embed a live list in your daily note with a ```sublinear code block",
         ].join("\n"),
       },
       me,
@@ -173,7 +173,7 @@ export default class TasklinePlugin extends Plugin {
     if (this.changeTimer) window.clearTimeout(this.changeTimer);
     this.changeTimer = window.setTimeout(() => {
       this.changeTimer = null;
-      for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) (leaf.view as TasklineView).scheduleRender();
+      for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) (leaf.view as SublinearView).scheduleRender();
       for (const e of this.embeds) e.render();
       this.updateStatusBar();
     }, 40);
@@ -200,14 +200,14 @@ export default class TasklinePlugin extends Plugin {
 
   // ───────────────────────────── navigation ─────────────────────────────
 
-  async activateView(scope?: TasklineView["state"]["scope"], selected?: string): Promise<TasklineView> {
+  async activateView(scope?: SublinearView["state"]["scope"], selected?: string): Promise<SublinearView> {
     let leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
     if (!leaf) {
       leaf = this.app.workspace.getLeaf("tab");
       await leaf.setViewState({ type: VIEW_TYPE, active: true });
     }
     await this.app.workspace.revealLeaf(leaf);
-    const view = leaf.view as TasklineView;
+    const view = leaf.view as SublinearView;
     if (scope) view.state.scope = scope;
     if (selected !== undefined) view.state.selected = selected;
     view.render();
@@ -246,9 +246,9 @@ export default class TasklinePlugin extends Plugin {
     return this.openPath(issue.path);
   }
 
-  /** The issue the user is "on": selected in the Taskline view, or the open issue note. */
+  /** The issue the user is "on": selected in the Sublinear view, or the open issue note. */
   currentIssue(): Issue | undefined {
-    const view = this.app.workspace.getActiveViewOfType(TasklineView);
+    const view = this.app.workspace.getActiveViewOfType(SublinearView);
     if (view?.state.selected) return this.ws.get(view.state.selected);
     const file = this.app.workspace.getActiveFile();
     const prefix = this.fullPath(ISSUES_DIR) + "/";
@@ -264,7 +264,7 @@ export default class TasklinePlugin extends Plugin {
   }
 
   onIssueCreated(issue: Issue) {
-    const view = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0]?.view as TasklineView | undefined;
+    const view = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0]?.view as SublinearView | undefined;
     if (view) view.state.selected = issue.id;
     this.changed();
   }
@@ -323,7 +323,7 @@ export default class TasklinePlugin extends Plugin {
     }).open();
   }
 
-  /** Write a standup / weekly report to a note under Taskline/reports and open it. */
+  /** Write a standup / weekly report to a note under Sublinear/reports and open it. */
   async openReport(style: "standup" | "weekly") {
     const ws = this.ws;
     const { markdown } = buildReport(ws, { style, since: style === "standup" ? "yesterday" : "7d" });
@@ -343,7 +343,7 @@ export default class TasklinePlugin extends Plugin {
     );
     const updated = this.ws.require(issue.id);
     navigator.clipboard.writeText(this.launchCommand(updated));
-    new Notice(`${issue.id} delegated to ${agent.replace("agent:", "")}. Launch command copied — paste it in a terminal, or let a running agent pick it up with taskline next.`, 8000);
+    new Notice(`${issue.id} delegated to ${agent.replace("agent:", "")}. Launch command copied — paste it in a terminal, or let a running agent pick it up with sublinear next.`, 8000);
     this.changed();
   }
 
@@ -378,7 +378,7 @@ export default class TasklinePlugin extends Plugin {
   }
 
   openAgentSetup() {
-    if (!this.ready) return void new Notice("Create the Taskline workspace first");
+    if (!this.ready) return void new Notice("Create the Sublinear workspace first");
     new AgentSetupModal(this).open();
   }
 
@@ -391,7 +391,7 @@ export default class TasklinePlugin extends Plugin {
       if (!checking) fn(i);
       return true;
     };
-    this.addCommand({ id: "open", name: "Open Taskline", callback: () => this.activateView() });
+    this.addCommand({ id: "open", name: "Open Sublinear", callback: () => this.activateView() });
     this.addCommand({ id: "open-inbox", name: "Open inbox", callback: () => this.activateView("inbox") });
     this.addCommand({ id: "open-today", name: "Open today", callback: () => this.activateView("today") });
     this.addCommand({ id: "open-week", name: "Open this week", callback: () => this.activateView("week") });
@@ -447,7 +447,7 @@ export default class TasklinePlugin extends Plugin {
         if (a) this.delegate(i, `agent:${a.id}`);
       }),
     });
-    this.addCommand({ id: "reveal-current", name: "Reveal current issue in Taskline", checkCallback: withIssue((i) => this.revealIssue(i.id)) });
+    this.addCommand({ id: "reveal-current", name: "Reveal current issue in Sublinear", checkCallback: withIssue((i) => this.revealIssue(i.id)) });
     this.addCommand({ id: "connect-agents", name: "Connect AI agents (CLI, skill, MCP)", callback: () => this.openAgentSetup() });
     this.addCommand({ id: "new-project", name: "Create project", checkCallback: (c) => (this.ready ? (c || this.newProject(), true) : false) });
     this.addCommand({ id: "new-workstream", name: "Create workstream", checkCallback: (c) => (this.ready ? (c || this.newWorkstream(), true) : false) });

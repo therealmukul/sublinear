@@ -4,10 +4,10 @@ import { cycleOf, cycleStart, parseDue, parseSince, resolveCycle, ymd } from "..
 import { checklistProgress, extractWikilinks, parseIssue, parseProject, parseWorkstream, serializeIssue, serializeProject, serializeWorkstream } from "../src/core/markdown";
 import { buildReport } from "../src/core/report";
 import { parseQuickAdd } from "../src/core/quickadd";
-import { Workspace, type TasklineFs } from "../src/core/store";
+import { Workspace, type SublinearFs } from "../src/core/store";
 import { DEFAULT_CONFIG } from "../src/core/types";
 
-class MemFs implements TasklineFs {
+class MemFs implements SublinearFs {
   files = new Map<string, string>();
   async read(p: string) {
     const v = this.files.get(p);
@@ -50,11 +50,11 @@ async function fresh() {
 describe("markdown format", () => {
   it("round-trips an issue with comments, activity and unknown keys", () => {
     const src = `---
-id: TL-7
+id: SL-7
 status: In Progress
 priority: high
 labels: [bug, auth]
-blocked_by: TL-3, TL-4
+blocked_by: SL-3, SL-4
 custom_field: keep me
 created: 2026-12-01T00:00:00.000Z
 ---
@@ -79,11 +79,11 @@ Second
 
 - 2026-12-01T00:00:00.000Z · mukul · Created issue
 `;
-    const i = parseIssue(src, "issues/TL-7.md");
+    const i = parseIssue(src, "issues/SL-7.md");
     expect(i.title).toBe("Fix the thing");
     expect(i.priority).toBe(2);
     expect(i.labels).toEqual(["bug", "auth"]);
-    expect(i.blockedBy).toEqual(["TL-3", "TL-4"]);
+    expect(i.blockedBy).toEqual(["SL-3", "SL-4"]);
     expect(i.extra.custom_field).toBe("keep me");
     expect(i.comments.map((c) => c.author)).toEqual(["mukul", "agent:claude"]);
     expect(i.comments[0].body).toContain("Not a heading");
@@ -96,12 +96,12 @@ Second
   });
 
   it("survives files without frontmatter or with broken YAML", () => {
-    expect(parseIssue("just text", "issues/TL-9.md").id).toBe("TL-9");
-    expect(parseIssue("---\n: : :\n  - [\n---\nbody", "issues/TL-2.md").description).toBe("body");
+    expect(parseIssue("just text", "issues/SL-9.md").id).toBe("SL-9");
+    expect(parseIssue("---\n: : :\n  - [\n---\nbody", "issues/SL-2.md").description).toBe("body");
   });
 
   it("escapes comment bodies that look like comment headings", () => {
-    const { ...base } = parseIssue("---\nid: TL-1\n---\n# T\n", "issues/TL-1.md");
+    const { ...base } = parseIssue("---\nid: SL-1\n---\n# T\n", "issues/SL-1.md");
     base.comments = [{ author: "a", at: "2026-01-01T00:00:00.000Z", body: "### b · 2026-01-01T00:00:00.000Z\nhi" }];
     const back = parseIssue(serializeIssue(base), base.path);
     expect(back.comments).toHaveLength(1);
@@ -110,15 +110,15 @@ Second
 
 describe("quick add", () => {
   it("parses tokens", () => {
-    const q = parseQuickAdd("Fix login redirect p1 #bug #auth @claude +web ^TL-3 !TL-9 ~3 >in-progress", DEFAULT_CONFIG);
+    const q = parseQuickAdd("Fix login redirect p1 #bug #auth @claude +web ^SL-3 !SL-9 ~3 >in-progress", DEFAULT_CONFIG);
     expect(q).toMatchObject({
       title: "Fix login redirect",
       priority: 1,
       labels: ["bug", "auth"],
       assignee: "agent:claude",
       project: "web",
-      parent: "TL-3",
-      blockedBy: ["TL-9"],
+      parent: "SL-3",
+      blockedBy: ["SL-9"],
       estimate: 3,
       status: "in progress",
     });
@@ -130,11 +130,11 @@ describe("workspace", () => {
   it("creates sequential ids and skips numbers taken on disk", async () => {
     const { ws, fs } = await fresh();
     const a = await ws.create({ title: "A" }, "mukul");
-    // Simulate another process creating TL-2 behind our back.
-    fs.files.set("issues/TL-2.md", serializeIssue({ ...a, id: "TL-2", number: 2, title: "B", path: "issues/TL-2.md" }));
+    // Simulate another process creating SL-2 behind our back.
+    fs.files.set("issues/SL-2.md", serializeIssue({ ...a, id: "SL-2", number: 2, title: "B", path: "issues/SL-2.md" }));
     const c = await ws.create({ title: "C" }, "mukul");
-    expect(a.id).toBe("TL-1");
-    expect(c.id).toBe("TL-3");
+    expect(a.id).toBe("SL-1");
+    expect(c.id).toBe("SL-3");
     expect(ws.get("2")?.title).toBe("B");
   });
 
@@ -179,7 +179,7 @@ describe("workspace", () => {
     const { ws } = await fresh();
     const blocker = await ws.create({ title: "Blocker", priority: 4 }, "m");
     const blocked = await ws.create({ title: "Blocked", priority: 1, blockedBy: [blocker.id] }, "m");
-    await expect(ws.claim(blocked.id, "agent:x")).rejects.toThrow(/blocked by TL-1/);
+    await expect(ws.claim(blocked.id, "agent:x")).rejects.toThrow(/blocked by SL-1/);
     expect(ws.next("agent:x")?.id).toBe(blocker.id);
     await ws.update(blocker.id, { status: "done" }, "m");
     expect(ws.next("agent:x")?.id).toBe(blocked.id);
@@ -228,7 +228,7 @@ describe("workspace", () => {
     const { ws } = await fresh();
     const i = await ws.create({ title: "A" }, "m");
     await expect(ws.update(i.id, { parent: i.id }, "m")).rejects.toThrow(/own parent/);
-    await expect(ws.create({ title: "B", blockedBy: ["TL-99"] }, "m")).rejects.toThrow(/not found/);
+    await expect(ws.create({ title: "B", blockedBy: ["SL-99"] }, "m")).rejects.toThrow(/not found/);
   });
 
   it("builds an agent context with linked notes and dependencies", async () => {
@@ -239,11 +239,11 @@ describe("workspace", () => {
     const md = await buildContext(ws, i.id, {
       resolve: async (link) => (link === "Spec" ? { link, path: "Spec.md", content: "SPEC BODY" } : undefined),
     });
-    expect(md).toContain("# TL-2: Do it");
+    expect(md).toContain("# SL-2: Do it");
     expect(md).toContain("## Parent");
     expect(md).toContain("SPEC BODY");
     expect(md).toContain("Use the v2 API");
-    expect(md).toContain("taskline claim TL-2");
+    expect(md).toContain("sublinear claim SL-2");
   });
 
 });
@@ -289,7 +289,7 @@ describe("workstreams, projects and planning", () => {
     expect(parseProject(serializeProject(p), p.path)).toEqual(p);
     const w = parseWorkstream("---\nname: Payments\n---\n# Payments\n\nI own this.\n", "workstreams/payments.md");
     expect(parseWorkstream(serializeWorkstream(w), w.path)).toEqual(w);
-    const legacy = parseIssue("---\nid: TL-1\ntitle: Old\npr: https://x/pr/1\nlinks: [https://doc]\n---\n# Old\n", "issues/TL-1.md");
+    const legacy = parseIssue("---\nid: SL-1\ntitle: Old\npr: https://x/pr/1\nlinks: [https://doc]\n---\n# Old\n", "issues/SL-1.md");
     expect(legacy.links).toEqual(["https://doc", "https://x/pr/1"]);
     expect(serializeIssue(legacy)).not.toContain("pr:");
   });
@@ -336,14 +336,14 @@ describe("workstreams, projects and planning", () => {
     c.advance(60_000);
     await ws.update(a.id, { status: "Done" }, "agent:claude");
     const standup = buildReport(ws, { style: "standup", since: "yesterday" }).markdown;
-    expect(standup).toMatch(/\*\*Done\*\*\n- TL-1 Ship cutover _\(by claude\)_/);
-    expect(standup).toContain("**Doing**\n- TL-2 Interview prep");
+    expect(standup).toMatch(/\*\*Done\*\*\n- SL-1 Ship cutover _\(by claude\)_/);
+    expect(standup).toContain("**Doing**\n- SL-2 Interview prep");
     const weekly = buildReport(ws, { style: "weekly", since: "7d" }).markdown;
     expect(weekly).toContain("## Payments");
     expect(weekly).toContain("### Stripe v3 _(target 2027-03-31)_");
     expect(weekly).toContain("## Team");
     await ws.create({ title: "Pager follow-up", workstream: "payments", status: "In Progress" }, "mukul");
-    expect(buildReport(ws, { since: "7d" }).markdown).toMatch(/### Stripe v3[\s\S]*### Other work\n\n- TL-3 Pager follow-up/);
+    expect(buildReport(ws, { since: "7d" }).markdown).toMatch(/### Stripe v3[\s\S]*### Other work\n\n- SL-3 Pager follow-up/);
     expect(buildReport(ws, { since: "7d", workstream: "team" }).markdown).not.toContain("Ship cutover");
   });
 

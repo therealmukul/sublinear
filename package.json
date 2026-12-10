@@ -1,12 +1,12 @@
 {
-  "name": "obsidian-taskline",
+  "name": "sublinear",
   "version": "0.1.0",
   "description": "A personal work manager for developers in your Obsidian vault: workstreams, projects, weekly planning and reports, shared with your AI agents.",
   "main": "main.js",
   "type": "module",
   "bin": {
-    "taskline": "dist/taskline.cjs",
-    "taskline-mcp": "dist/taskline-mcp.cjs"
+    "sublinear": "dist/sublinear.cjs",
+    "sublinear-mcp": "dist/sublinear-mcp.cjs"
   },
   "scripts": {
     "dev": "node esbuild.config.mjs --watch",

@@ -14,4 +14,4 @@ if (!isVault(vault)) {
   process.exit(1);
 }
 const dest = installPlugin(vault, { enable: !args.includes("--no-enable") });
-console.log(`Installed Taskline → ${dest}`);
+console.log(`Installed Sublinear → ${dest}`);

@@ -29,10 +29,10 @@ const node = (entry, out) => ({
   outfile: out,
 });
 
-// Agent binaries first: the plugin embeds dist/taskline.cjs as text.
+// Agent binaries first: the plugin embeds dist/sublinear.cjs as text.
 const agentBuilds = [
-  node("src/cli/index.ts", "dist/taskline.cjs"),
-  node("src/mcp/main.ts", "dist/taskline-mcp.cjs"),
+  node("src/cli/index.ts", "dist/sublinear.cjs"),
+  node("src/mcp/main.ts", "dist/sublinear-mcp.cjs"),
 ];
 
 if (watch) {
@@ -41,6 +41,6 @@ if (watch) {
 } else {
   await Promise.all(agentBuilds.map((b) => esbuild.build(b)));
   const fs = await import("node:fs");
-  for (const f of ["dist/taskline.cjs", "dist/taskline-mcp.cjs"]) fs.chmodSync(f, 0o755);
+  for (const f of ["dist/sublinear.cjs", "dist/sublinear-mcp.cjs"]) fs.chmodSync(f, 0o755);
   await esbuild.build(plugin);
 }

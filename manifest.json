@@ -1,6 +1,6 @@
 {
-  "id": "taskline",
-  "name": "Taskline",
+  "id": "sublinear",
+  "name": "Sublinear",
   "version": "0.1.0",
   "minAppVersion": "1.6.0",
   "description": "Manage all your work across workstreams and projects — weekly planning, due dates, standups — with your AI agents (Claude Code, Codex) as first-class collaborators.",

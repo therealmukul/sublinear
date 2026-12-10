@@ -1,21 +1,21 @@
 import { PluginSettingTab, Setting, type App } from "obsidian";
-import type TasklinePlugin from "./main";
+import type SublinearPlugin from "./main";
 
-export interface TasklineSettings {
+export interface SublinearSettings {
   folder: string;
   /** Your handle in activity logs and assignee fields. */
   me: string;
   showStatusBar: boolean;
 }
 
-export const DEFAULT_SETTINGS: TasklineSettings = {
-  folder: "Taskline",
+export const DEFAULT_SETTINGS: SublinearSettings = {
+  folder: "Sublinear",
   me: "",
   showStatusBar: true,
 };
 
-export class TasklineSettingTab extends PluginSettingTab {
-  constructor(app: App, private plugin: TasklinePlugin) {
+export class SublinearSettingTab extends PluginSettingTab {
+  constructor(app: App, private plugin: SublinearPlugin) {
     super(app, plugin);
   }
 
@@ -27,10 +27,10 @@ export class TasklineSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("Workspace").setHeading();
     new Setting(containerEl)
       .setName("Folder")
-      .setDesc("Vault folder that holds taskline.json, issues/ and projects/.")
+      .setDesc("Vault folder that holds sublinear.json, issues/ and projects/.")
       .addText((t) =>
         t.setValue(p.settings.folder).onChange(async (v) => {
-          p.settings.folder = v.trim().replace(/\/+$/, "") || "Taskline";
+          p.settings.folder = v.trim().replace(/\/+$/, "") || "Sublinear";
           await p.saveSettings();
           await p.rebind();
         }),
@@ -138,12 +138,12 @@ export class TasklineSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("Statuses & labels").setHeading();
     new Setting(containerEl)
       .setName("Edit workflow")
-      .setDesc(`Statuses (${cfg.statuses.map((s) => s.name).join(" → ")}) and label colors live in ${p.settings.folder}/taskline.json.`)
-      .addButton((b) => b.setButtonText("Open taskline.json").onClick(() => p.openPath("taskline.json")));
+      .setDesc(`Statuses (${cfg.statuses.map((s) => s.name).join(" → ")}) and label colors live in ${p.settings.folder}/sublinear.json.`)
+      .addButton((b) => b.setButtonText("Open sublinear.json").onClick(() => p.openPath("sublinear.json")));
     new Setting(containerEl).setName("Agent setup").setHeading();
     new Setting(containerEl)
       .setName("Connect AI agents")
-      .setDesc("Install the CLI, teach Claude Code and Codex about Taskline, register the MCP server.")
+      .setDesc("Install the CLI, teach Claude Code and Codex about Sublinear, register the MCP server.")
       .addButton((b) => b.setButtonText("Open").setCta().onClick(() => p.openAgentSetup()));
   }
 }
