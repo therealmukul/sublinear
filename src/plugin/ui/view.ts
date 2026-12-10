@@ -93,6 +93,14 @@ export class SublinearView extends ItemView {
 
   constructor(leaf: WorkspaceLeaf, private plugin: SublinearPlugin) {
     super(leaf);
+    // Obsidian only keeps back/forward history for views marked as navigable.
+    // In a sidebar we turn it off, like the built-in views, so notes don't open there.
+    this.navigation = true;
+  }
+
+  private syncNavigation() {
+    const ws = this.app?.workspace;
+    if (ws?.rootSplit && this.leaf?.getRoot) this.navigation = this.leaf.getRoot() === ws.rootSplit;
   }
 
   getViewType() {
@@ -119,7 +127,10 @@ export class SublinearView extends ItemView {
   async setState(state: Partial<ViewState>, result: { history: boolean }) {
     const before = navKey(this.state);
     const scopeBefore = this.state.scope;
-    this.state = { ...this.state, ...state };
+    // Once open, history only moves where you are. Going back shouldn't undo
+    // display choices made since (list or board, sidebar, activity filters).
+    const incoming = this.hydrated && state ? { scope: state.scope ?? this.state.scope, weekOffset: state.weekOffset ?? this.state.weekOffset, selected: state.selected } : state;
+    this.state = { ...this.state, ...incoming };
     if (this.hydrated && navKey(this.state) !== before) result.history = true;
     this.hydrated = true;
     if (this.state.scope !== scopeBefore) this.filter = "";
@@ -131,6 +142,8 @@ export class SublinearView extends ItemView {
   }
 
   async onOpen() {
+    this.syncNavigation();
+    this.registerEvent(this.app.workspace.on("layout-change", () => this.syncNavigation()));
     const root = this.contentEl;
     root.empty();
     root.addClass("tl-root");
