@@ -243,7 +243,7 @@ function bodyWithTitle(body: string): { h1?: string; description: string } {
 
 export const CONTEXT_HEADING = "## Context";
 
-/** Split a project body at its `## Context` heading. */
+/** Split a project or workstream body at its `## Context` heading. */
 function splitContext(body: string): { main: string; context: string } {
   const lines = body.split(/\r?\n/);
   const idx = lines.findIndex((l) => l.trim() === CONTEXT_HEADING);
@@ -271,34 +271,40 @@ export function parseProject(text: string, path: string): Project {
 }
 
 export function serializeProject(p: Project): string {
-  // The `## Context` heading is always written so there's an obvious place to
-  // dump notes when the file is opened in Obsidian.
-  const desc = p.description?.trim() ? p.description.trim() + "\n\n" : "";
-  const ctx = p.context?.trim() ? `\n${p.context.trim()}\n` : "";
   return joinFrontmatter(
     { name: p.name, status: p.status, workstream: p.workstream, lead: p.lead, target: p.target, links: p.links },
-    `# ${p.name}\n\n${desc}${CONTEXT_HEADING}\n${ctx}`,
+    bodyWithContext(p.name, p.description, p.context),
   );
+}
+
+/**
+ * Title, description, then `## Context`. The heading is always written so
+ * there's an obvious place to dump notes when the file is opened in Obsidian.
+ */
+function bodyWithContext(name: string, description?: string, context?: string): string {
+  const desc = description?.trim() ? description.trim() + "\n\n" : "";
+  const ctx = context?.trim() ? `\n${context.trim()}\n` : "";
+  return `# ${name}\n\n${desc}${CONTEXT_HEADING}\n${ctx}`;
 }
 
 export function parseWorkstream(text: string, path: string): Workstream {
   const { data, body } = splitFrontmatter(text);
   const slug = path.split("/").pop()!.replace(/\.md$/, "");
-  const { h1, description } = bodyWithTitle(body);
+  const { main, context } = splitContext(body);
+  const { h1, description } = bodyWithTitle(main);
   return {
     slug,
     name: str(data.name) ?? h1 ?? slug,
     status: (str(data.status) as Workstream["status"] | undefined) ?? "active",
+    links: list(data.links),
     description,
+    context,
     path,
   };
 }
 
 export function serializeWorkstream(w: Workstream): string {
-  return joinFrontmatter(
-    { name: w.name, status: w.status },
-    `# ${w.name}\n\n${w.description ? w.description.trim() + "\n" : ""}`,
-  );
+  return joinFrontmatter({ name: w.name, status: w.status, links: w.links }, bodyWithContext(w.name, w.description, w.context));
 }
 
 /** Count `- [ ]` / `- [x]` checkboxes in the description (acceptance criteria). */

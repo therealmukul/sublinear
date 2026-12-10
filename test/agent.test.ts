@@ -51,6 +51,14 @@ describe("sublinear CLI", () => {
     expect(file).toContain("## Context");
     tl(["project", "unlink", "api", "https://docs.google.com/spreadsheets/d/abc"], "mukul");
     expect(JSON.parse(tl(["project", "show", "api", "--json"])).links).toEqual([]);
+
+    tl(["workstream", "link", "payments", "https://grafana.example.com/d/pay", "--title", "Payments dashboard"], "mukul");
+    tl(["workstream", "note", "payments", "On-call handoff is Mondays."], "mukul");
+    const wsOut = tl(["workstream", "show", "payments"]);
+    expect(wsOut).toContain("- Link: [Payments dashboard](https://grafana.example.com/d/pay)");
+    expect(wsOut).toContain("On-call handoff is Mondays.");
+    expect(wsOut).toContain("- **Projects:** Stripe v3 (api)");
+    expect(() => tl(["call", "add_context", '{"project":"api","workstream":"payments","note":"x"}'])).toThrow(/exactly one/);
   });
 
   it("plans a week and writes reports", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildContext, buildProjectContext } from "../src/core/context";
+import { buildContext, buildProjectContext, buildWorkstreamContext } from "../src/core/context";
 import { formatLink, linkKind, parseLink } from "../src/core/links";
 import { cycleOf, cycleStart, parseDue, parseSince, resolveCycle, ymd } from "../src/core/dates";
 import { checklistProgress, extractWikilinks, parseIssue, parseProject, parseWorkstream, serializeIssue, serializeProject, serializeWorkstream } from "../src/core/markdown";
@@ -298,6 +298,9 @@ describe("workstreams, projects and planning", () => {
     );
     expect(withCtx).toMatchObject({ description: "Move billing over.", context: "Kickoff notes.\n\n### 2026-12-08 · mukul\nUse the [[Design]] doc." });
     expect(parseProject(serializeProject(withCtx), withCtx.path)).toEqual(withCtx);
+    const wCtx = parseWorkstream("---\nname: On-call\nlinks: [https://grafana/d/1]\n---\n# On-call\n\nPager duty.\n\n## Context\n\nEscalate to #sre.\n", "workstreams/oncall.md");
+    expect(wCtx).toMatchObject({ links: ["https://grafana/d/1"], description: "Pager duty.", context: "Escalate to #sre." });
+    expect(parseWorkstream(serializeWorkstream(wCtx), wCtx.path)).toEqual(wCtx);
     const legacy = parseIssue("---\nid: SL-1\ntitle: Old\npr: https://x/pr/1\nlinks: [https://doc]\n---\n# Old\n", "issues/SL-1.md");
     expect(legacy.links).toEqual(["https://doc", "https://x/pr/1"]);
     expect(serializeIssue(legacy)).not.toContain("pr:");
@@ -388,6 +391,26 @@ describe("workstreams, projects and planning", () => {
     expect(md).toContain("Finance wants weekly updates.");
     const full = await buildProjectContext(ws, "stripe");
     expect(full).toContain("- Google Doc: [Cutover plan](https://docs.google.com/document/d/1)");
+    expect(full).toContain(`- ${i.id} [`);
+  });
+
+  it("keeps a context space per workstream that agents see", async () => {
+    const { ws, fs } = await planned();
+    await ws.addWorkstreamContext("Payments", { link: "https://docs.google.com/document/d/run", title: "Runbook" }, "mukul");
+    await ws.addWorkstreamContext("payments", { note: "Finance freeze starts Dec 15." }, "mukul");
+    const w = ws.workstream("payments")!;
+    expect(w.links).toEqual(["[Runbook](https://docs.google.com/document/d/run)"]);
+    expect(parseWorkstream(await fs.read(w.path), w.path)).toEqual(w);
+    // Re-saving the workstream (e.g. renaming it) keeps its context.
+    expect((await ws.saveWorkstream({ ...w, name: "Payments platform" })).context).toBe(w.context);
+
+    const i = await ws.create({ title: "Prep freeze", project: "stripe" }, "mukul");
+    const md = await buildContext(ws, i.id);
+    expect(md).toContain("## Workstream context — Payments platform");
+    expect(md).toContain("- Google Doc: Runbook — https://docs.google.com/document/d/run");
+    expect(md).toContain("Finance freeze starts Dec 15.");
+    const full = await buildWorkstreamContext(ws, "payments");
+    expect(full).toContain("- **Projects:** Stripe v3 (stripe)");
     expect(full).toContain(`- ${i.id} [`);
   });
 

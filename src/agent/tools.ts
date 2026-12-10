@@ -1,4 +1,4 @@
-import { buildContext, buildProjectContext, type LinkResolver } from "../core/context";
+import { buildContext, buildProjectContext, buildWorkstreamContext, type LinkResolver } from "../core/context";
 import { cycleEnd, cycleLabel, dueLabel, parseDue, resolveCycle, ymd } from "../core/dates";
 import { checklistProgress } from "../core/markdown";
 import { parseQuickAdd, resolveAssignee } from "../core/quickadd";
@@ -601,7 +601,9 @@ export const TOOLS: ToolDef[] = [
           slug,
           name: a.name,
           status: a.status ?? prev?.status ?? "active",
+          links: prev?.links ?? [],
           description: a.description ?? prev?.description ?? "",
+          context: prev?.context ?? "",
           path: prev?.path,
         });
         return { text: `Saved workstream ${w.slug} → ${w.path}`, data: w };
@@ -634,25 +636,36 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: "sublinear_project_context",
+    name: "sublinear_workstream",
     description:
-      "Add to a project's context space, where the user keeps anything related to the project. Save a note (decisions, meeting takeaways, pasted snippets; markdown, [[Note]] links welcome) and/or attach a link (Google Doc, Sheet, Figma, ticket, Slack thread) with an optional title. Re-adding a link with a title renames it; remove_link drops one.",
-    inputSchema: obj(
-      {
-        project: S.str("Project slug or name"),
-        note: S.str("Markdown to append, stamped with today's date and your name"),
-        link: S.str("URL to attach"),
-        title: S.str("Title for the link, e.g. 'Cutover plan'"),
-        remove_link: S.str("URL of a link to remove"),
-      },
-      ["project"],
-    ),
+      "Everything known about one workstream: description, its links (runbooks, dashboards, docs, channels), the free-form context notes the user keeps for it, linked [[notes]] from the vault, its projects and open issues. Read this before planning or doing work in a workstream.",
+    inputSchema: obj({ workstream: S.str("Workstream slug or name") }, ["workstream"]),
+    async run({ ws, resolve }, a) {
+      const slug = ws.resolveWorkstream(a.workstream);
+      const md = await buildWorkstreamContext(ws, slug, { resolve });
+      return { text: md, data: { ...ws.workstream(slug)!, markdown: md } };
+    },
+  },
+  {
+    name: "sublinear_add_context",
+    description:
+      "Add to the context space of a project or a workstream, where the user keeps anything related to it. Pass exactly one of project or workstream. Save a note (decisions, meeting takeaways, pasted snippets; markdown, [[Note]] links welcome) and/or attach a link (Google Doc, Sheet, Figma, ticket, runbook, Slack thread) with an optional title. Re-adding a link with a title renames it; remove_link drops one.",
+    inputSchema: obj({
+      project: S.str("Project slug or name"),
+      workstream: S.str("Workstream slug or name"),
+      note: S.str("Markdown to append, stamped with today's date and your name"),
+      link: S.str("URL to attach"),
+      title: S.str("Title for the link, e.g. 'Cutover plan'"),
+      remove_link: S.str("URL of a link to remove"),
+    }),
     async run({ ws, actor }, a) {
+      if (!!a.project === !!a.workstream) throw new SublinearError("Pass exactly one of project or workstream");
       if (!a.note?.trim() && !a.link?.trim() && !a.remove_link?.trim())
         throw new SublinearError("Nothing to add: pass note, link or remove_link");
-      const p = await ws.addProjectContext(a.project, { note: a.note, link: a.link, title: a.title, removeLink: a.remove_link }, actor);
+      const add = { note: a.note, link: a.link, title: a.title, removeLink: a.remove_link };
+      const saved = a.project ? await ws.addProjectContext(a.project, add, actor) : await ws.addWorkstreamContext(a.workstream, add, actor);
       const did = [a.note?.trim() && "note", a.link?.trim() && "link", a.remove_link?.trim() && "removed link"].filter(Boolean).join(" + ");
-      return { text: `Saved ${did} to ${p.slug} → ${p.path}`, data: p };
+      return { text: `Saved ${did} to ${a.project ? "project" : "workstream"} ${saved.slug} → ${saved.path}`, data: saved };
     },
   },
 ];

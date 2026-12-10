@@ -14,7 +14,7 @@ export interface LinkedNote {
 export type LinkResolver = (link: string) => Promise<LinkedNote | undefined>;
 
 const MAX_NOTE_CHARS = 6000;
-const MAX_PROJECT_CONTEXT_CHARS = 4000;
+const MAX_SCOPE_CONTEXT_CHARS = 4000;
 
 /**
  * Build a self-contained, agent-ready briefing for an issue: everything an
@@ -60,12 +60,16 @@ export async function buildContext(
   ].filter(Boolean);
   if (background.length) out.push("", "## Background", "", ...background.flatMap((b) => [b, ""]));
 
-  if (project && (project.links.length || project.context)) {
-    out.push("", `## Project context — ${project.name}`, "");
-    for (const l of project.links.map(parseLink)) out.push(`- ${l.kind}: ${l.title ? `${l.title} — ` : ""}${l.url}`);
-    if (project.links.length && project.context) out.push("");
-    if (project.context) out.push(truncate(project.context, MAX_PROJECT_CONTEXT_CHARS));
-    out.push("", `_Full project context: \`sublinear project show ${project.slug}\`._`);
+  for (const [label, scope, cmd] of [
+    ["Project", project, "project"],
+    ["Workstream", workstream, "workstream"],
+  ] as const) {
+    if (!scope || (!scope.links.length && !scope.context)) continue;
+    out.push("", `## ${label} context — ${scope.name}`, "");
+    for (const l of scope.links.map(parseLink)) out.push(`- ${l.kind}: ${l.title ? `${l.title} — ` : ""}${l.url}`);
+    if (scope.links.length && scope.context) out.push("");
+    if (scope.context) out.push(truncate(scope.context, MAX_SCOPE_CONTEXT_CHARS));
+    out.push("", `_Full ${cmd} context: \`sublinear ${cmd} show ${scope.slug}\`._`);
   }
 
   if (issue.parent) {
@@ -89,7 +93,7 @@ export async function buildContext(
 
   if (opts.resolve) {
     const links = extractWikilinks(
-      [issue.description, ...issue.comments.map((c) => c.body), project?.context ?? ""].join("\n"),
+      [issue.description, ...issue.comments.map((c) => c.body), project?.context ?? "", workstream?.context ?? ""].join("\n"),
     ).filter((l) => !ws.get(l));
     const notes = (await Promise.all(links.map((l) => opts.resolve!(l)))).filter(
       (n): n is LinkedNote => !!n,
@@ -136,24 +140,49 @@ export async function buildProjectContext(
 ): Promise<string> {
   const p = ws.project(ws.resolveProject(slug))!;
   const w = p.workstream ? ws.workstream(p.workstream) : undefined;
-  const out: string[] = [`# ${p.name}`, ""];
-  const meta: [string, string | undefined][] = [
-    ["Slug", p.slug],
+  const open = ws.query({ project: p.slug, statusType: ["backlog", "unstarted", "started", "review"] });
+  return scopeContext(ws, "project", p, [
     ["Status", p.status],
     ["Workstream", w?.name ?? p.workstream],
     ["Target", p.target ? `${p.target} (${dueLabel(p.target, ws.now())})` : undefined],
     ["Lead", p.lead],
-    ["File", p.path],
-  ];
-  for (const [k, v] of meta) if (v) out.push(`- **${k}:** ${v}`);
-  out.push("", "## Description", "", p.description || "_No description._");
-  out.push("", "## Links", "");
-  if (p.links.length) for (const l of p.links.map(parseLink)) out.push(`- ${l.kind}: ${l.title ? `[${linkLabel(l)}](${l.url})` : l.url}`);
-  else out.push("_None yet. Add one with `sublinear project link " + p.slug + " <url> --title \"…\"`._");
-  out.push("", "## Context", "", p.context || "_Empty. Add notes with `sublinear project note " + p.slug + " \"…\"`._");
+  ], open, ws.stats({ project: p.slug }).completed, opts);
+}
 
-  if (opts.resolve && p.context) {
-    const links = extractWikilinks(p.context).filter((l) => !ws.get(l));
+/** Everything in a workstream's context space, plus its projects and open issues. */
+export async function buildWorkstreamContext(
+  ws: Workspace,
+  slug: string,
+  opts: { resolve?: LinkResolver } = {},
+): Promise<string> {
+  const w = ws.workstream(ws.resolveWorkstream(slug))!;
+  const projects = ws.projectsIn(w.slug).filter((p) => !["completed", "canceled"].includes(p.status));
+  const open = ws.query({ workstream: w.slug, statusType: ["backlog", "unstarted", "started", "review"] });
+  return scopeContext(ws, "workstream", w, [
+    ["Status", w.status],
+    ["Projects", projects.map((p) => `${p.name} (${p.slug})`).join(", ") || undefined],
+  ], open, ws.stats({ workstream: w.slug }).completed, opts);
+}
+
+async function scopeContext(
+  ws: Workspace,
+  kind: "project" | "workstream",
+  s: { slug: string; name: string; description: string; links: string[]; context: string; path: string },
+  meta: [string, string | undefined][],
+  open: Issue[],
+  done: number,
+  opts: { resolve?: LinkResolver },
+): Promise<string> {
+  const out: string[] = [`# ${s.name}`, ""];
+  for (const [k, v] of [["Slug", s.slug], ...meta, ["File", s.path]] as [string, string | undefined][]) if (v) out.push(`- **${k}:** ${v}`);
+  out.push("", "## Description", "", s.description || "_No description._");
+  out.push("", "## Links", "");
+  if (s.links.length) for (const l of s.links.map(parseLink)) out.push(`- ${l.kind}: ${l.title ? `[${linkLabel(l)}](${l.url})` : l.url}`);
+  else out.push(`_None yet. Add one with \`sublinear ${kind} link ${s.slug} <url> --title "…"\`._`);
+  out.push("", "## Context", "", s.context || `_Empty. Add notes with \`sublinear ${kind} note ${s.slug} "…"\`._`);
+
+  if (opts.resolve && s.context) {
+    const links = extractWikilinks(s.context).filter((l) => !ws.get(l));
     const notes = (await Promise.all(links.map((l) => opts.resolve!(l)))).filter((n): n is LinkedNote => !!n);
     if (notes.length) {
       out.push("", "## Linked notes", "");
@@ -161,9 +190,7 @@ export async function buildProjectContext(
     }
   }
 
-  const s = ws.stats({ project: p.slug });
-  const open = ws.query({ project: p.slug, statusType: ["backlog", "unstarted", "started", "review"] });
-  out.push("", `## Open issues (${open.length} open · ${s.completed} done)`, "");
+  out.push("", `## Open issues (${open.length} open · ${done} done)`, "");
   for (const i of open) out.push(`- ${i.id} [${i.status}] ${i.title}${i.due ? ` — due ${i.due}` : ""}`);
   if (!open.length) out.push("_None._");
   return out.join("\n");

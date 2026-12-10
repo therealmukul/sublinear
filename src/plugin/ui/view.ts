@@ -1,13 +1,16 @@
 import { Component, ItemView, MarkdownRenderer, Menu, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
 import { cycleLabel, daysUntil, dueLabel, parseDue, shiftCycle, ymd } from "../../core/dates";
 import { linkLabel, parseLink } from "../../core/links";
-import { PRIORITY_LABELS, type Issue, type Priority, type Project } from "../../core/types";
+import { PRIORITY_LABELS, type Issue, type Priority, type Project, type Workstream } from "../../core/types";
+import type { ContextAddition } from "../../core/store";
 import type SublinearPlugin from "../main";
 import { IssueDetail } from "./detail";
 import { avatar, displayName, isAgent, labelChip, priorityIcon, relTime, statusIcon } from "./icons";
 import { assigneeMenu, labelMenu, priorityMenu, PromptModal, statusMenu } from "./pickers";
 
 export const VIEW_TYPE = "sublinear-view";
+
+type ContextTarget = { kind: "project"; item: Project } | { kind: "workstream"; item: Workstream };
 
 /** Lucide icon per link kind (see core/links.ts). */
 const LINK_ICONS: Record<string, string> = {
@@ -60,9 +63,9 @@ export class SublinearView extends ItemView {
   private detailEl!: HTMLElement;
   private detailStale = false;
   private renderTimer: number | null = null;
-  /** Owns markdown rendered in the project context panel; replaced each render. */
+  /** Owns markdown rendered in the context panel; replaced each render. */
   private ctxComp = new Component();
-  /** Projects whose context panel the user collapsed. */
+  /** Projects/workstreams (by scope key) whose context panel the user collapsed. */
   private ctxCollapsed = new Set<string>();
 
   constructor(leaf: WorkspaceLeaf, private plugin: SublinearPlugin) {
@@ -407,9 +410,14 @@ export class SublinearView extends ItemView {
     if (this.state.scope === "agents") return this.renderAgents(content);
     if (this.state.scope.startsWith("project:")) {
       this.renderProjectHeader(content, this.state.scope.slice(8));
-      this.renderProjectContext(content, this.state.scope.slice(8));
+      const p = this.plugin.ws.project(this.state.scope.slice(8));
+      if (p) this.renderContextPanel(content, { kind: "project", item: p });
     }
-    if (this.state.scope.startsWith("ws:")) this.renderWorkstreamHeader(content, this.state.scope.slice(3));
+    if (this.state.scope.startsWith("ws:")) {
+      this.renderWorkstreamHeader(content, this.state.scope.slice(3));
+      const w = this.plugin.ws.workstream(this.state.scope.slice(3));
+      if (w) this.renderContextPanel(content, { kind: "workstream", item: w });
+    }
     if (this.state.scope === "week") this.renderWeekHeader(content);
     const issues = this.scopedIssues();
     this.rows = [];
@@ -690,14 +698,13 @@ export class SublinearView extends ItemView {
   }
 
   /**
-   * The project's context space: links (docs, sheets, tickets) and free-form
-   * notes, stored in the project file under `## Context`. Paste or drop a URL
-   * onto the panel to attach it; paste text to save it as a note.
+   * A project's or workstream's context space: links (docs, sheets, tickets)
+   * and free-form notes, stored in its file under `## Context`. Paste or drop
+   * a URL onto the panel to attach it; paste text to save it as a note.
    */
-  private renderProjectContext(content: HTMLElement, slug: string) {
-    const ws = this.plugin.ws;
-    const p = ws.project(slug);
-    if (!p) return;
+  private renderContextPanel(content: HTMLElement, target: ContextTarget) {
+    const p = target.item;
+    const slug = `${target.kind}:${p.slug}`;
     this.ctxComp.unload();
     this.ctxComp = new Component();
     this.ctxComp.load();
@@ -724,8 +731,8 @@ export class SublinearView extends ItemView {
       b.createSpan({ text });
       b.onclick = fn;
     };
-    btn("link", "Link", () => this.addContextLink(p));
-    btn("sticky-note", "Note", () => this.addContextNote(p));
+    btn("link", "Link", () => this.addContextLink(target));
+    btn("sticky-note", "Note", () => this.addContextNote(target));
     btn("pencil", "Edit", () => this.plugin.openPath(p.path));
     if (collapsed) return;
 
@@ -739,7 +746,7 @@ export class SublinearView extends ItemView {
       a.target = "_blank";
       if (l.title || l.kind !== "Link") chip.createSpan({ cls: "tl-muted tl-ctx-kind", text: l.kind });
       const x = chip.createSpan({ cls: "tl-dep-x", text: "×", attr: { "aria-label": "Remove link" } });
-      x.onclick = () => this.mutate(() => ws.addProjectContext(p.slug, { removeLink: l.url }, this.plugin.me));
+      x.onclick = () => this.mutate(() => this.saveContext(target, { removeLink: l.url }));
     }
 
     const notes = box.createDiv({ cls: "tl-ctx-notes markdown-rendered" });
@@ -747,7 +754,7 @@ export class SublinearView extends ItemView {
     else if (!p.links.length)
       notes.createDiv({
         cls: "tl-muted",
-        text: "A free space for this project: Google Docs and Sheets, tickets, threads, meeting notes, decisions, snippets. Paste or drop a link or some text here, or use the buttons above. Agents read it as background for every issue in this project.",
+        text: `A free space for this ${target.kind}: ${target.kind === "project" ? "Google Docs and Sheets, tickets, threads" : "runbooks, dashboards, docs, channels"}, meeting notes, decisions, snippets. Paste or drop a link or some text here, or use the buttons above. Agents read it as background for every issue in this ${target.kind}.`,
       });
 
     const urlOf = (t: string) => {
@@ -757,8 +764,8 @@ export class SublinearView extends ItemView {
     const take = (text: string) => {
       if (!text.trim()) return;
       const url = urlOf(text);
-      this.mutate(() => ws.addProjectContext(p.slug, url ? { link: url } : { note: text }, this.plugin.me));
-      new Notice(url ? "Link added to project context" : "Note added to project context");
+      this.mutate(() => this.saveContext(target, url ? { link: url } : { note: text }));
+      new Notice(`${url ? "Link" : "Note"} added to ${target.kind} context`);
     };
     box.addEventListener("paste", (e) => {
       if ((e.target as HTMLElement).closest("input, textarea")) return;
@@ -780,20 +787,27 @@ export class SublinearView extends ItemView {
     });
   }
 
-  private addContextLink(p: Project) {
-    new PromptModal(this.app, `Add link to ${p.name}`, "", (url) => {
+  private saveContext(t: ContextTarget, add: ContextAddition) {
+    const ws = this.plugin.ws;
+    return t.kind === "project"
+      ? ws.addProjectContext(t.item.slug, add, this.plugin.me)
+      : ws.addWorkstreamContext(t.item.slug, add, this.plugin.me);
+  }
+
+  private addContextLink(t: ContextTarget) {
+    new PromptModal(this.app, `Add link to ${t.item.name}`, "", (url) => {
       const u = url.trim();
       if (!u) return;
       new PromptModal(this.app, "Title (optional)", "", (title) =>
-        this.mutate(() => this.plugin.ws.addProjectContext(p.slug, { link: u, title: title.trim() || undefined }, this.plugin.me)),
+        this.mutate(() => this.saveContext(t, { link: u, title: title.trim() || undefined })),
         { placeholder: "e.g. Cutover plan, Capacity sheet", cta: "Add link" },
       ).open();
     }, { placeholder: "https://docs.google.com/…", cta: "Next" }).open();
   }
 
-  private addContextNote(p: Project) {
-    new PromptModal(this.app, `Add note to ${p.name}`, "", (note) =>
-      note.trim() && this.mutate(() => this.plugin.ws.addProjectContext(p.slug, { note }, this.plugin.me)),
+  private addContextNote(t: ContextTarget) {
+    new PromptModal(this.app, `Add note to ${t.item.name}`, "", (note) =>
+      note.trim() && this.mutate(() => this.saveContext(t, { note })),
       { multiline: true, placeholder: "Anything: decisions, meeting takeaways, pasted snippets, [[links]] to notes… (⌘↵ to save)", cta: "Add note" },
     ).open();
   }
