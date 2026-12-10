@@ -34,6 +34,10 @@ const HELP = `sublinear — your work across projects, in your Obsidian vault
   done <id> [--summary "…"] [--link url] [--complete]
   report [--standup] [--since 7d] [--project p]
 
+  activity [id|project] [--since 7d] [--unreviewed] [--agents | --people] [--limit n]
+                                  who did what across issues and projects; agent work you haven't reviewed is marked
+  reviewed <id|project…|all>      mark agent work as reviewed (people only, not agents)
+
   where · init [--dir d] · setup --vault <path> · migrate · skill [--print] · mcp · tools
   call <tool> '<json>'            call any tool directly
 
@@ -49,7 +53,7 @@ interface Parsed {
 }
 
 const BOOL_FLAGS = new Set([
-  "full", "json", "all", "backlog", "important", "unimportant", "standup", "complete", "force", "print", "help", "h", "no-mcp", "no-global",
+  "unreviewed", "agents", "people", "full", "json", "all", "backlog", "important", "unimportant", "standup", "complete", "force", "print", "help", "h", "no-mcp", "no-global",
 ]);
 const ALIASES: Record<string, string> = {
   d: "description", desc: "description", s: "status", l: "label", p: "project",
@@ -235,6 +239,24 @@ async function main() {
         since: str(flags.since),
         project: str(flags.project),
       });
+    case "activity":
+    case "log": {
+      const target = pos.join(" ").trim() || undefined;
+      const isId = !!target && (ws.looksLikeId(target) || target.startsWith("project:"));
+      return call("sublinear_activity", {
+        since: str(flags.since),
+        project: str(flags.project) ?? (target && !isId ? target : undefined),
+        id: isId ? target : undefined,
+        who: flags.agents ? "agents" : flags.people ? "people" : "all",
+        unreviewed: !!flags.unreviewed,
+        limit: num(flags.limit),
+      });
+    }
+    case "reviewed":
+    case "review": {
+      if (!pos.length) return call("sublinear_activity", { unreviewed: true });
+      return call("sublinear_activity", { reviewed: pos, project: str(flags.project) });
+    }
     case "project": {
       const ref = need(pos.join(" ") || undefined, "project <name|slug> [--note …] [--link url --title t] [--parent p] [--target date]");
       return call("sublinear_project", {

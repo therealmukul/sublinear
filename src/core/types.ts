@@ -121,6 +121,8 @@ export interface Project {
    * Everything in the file below its `# Title`. Agents read it as background.
    */
   notes: string;
+  /** Who changed what: settings, links, notes. Kept in a trailing `## Activity` list. */
+  activity: ActivityEntry[];
   /** Frontmatter keys we don't use, preserved round-trip. */
   extra: Record<string, unknown>;
   path: string;

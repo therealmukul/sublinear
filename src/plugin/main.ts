@@ -1,11 +1,12 @@
 import * as os from "os";
 import * as nodePath from "path";
 import { FileSystemAdapter, Notice, Plugin, TFile, type TAbstractFile } from "obsidian";
+import { reviewCount } from "../core/activity";
 import { agentPrompt, buildIssueContext, type LinkResolver } from "../core/context";
 import { parseDue, ymd } from "../core/dates";
 import { parseQuickAdd } from "../core/quickadd";
 import { buildReport } from "../core/report";
-import { CONFIG_FILE, ISSUES_DIR, LEGACY_WORKSTREAMS_DIR, PROJECTS_DIR, slugify, Workspace, type CreateIssueInput } from "../core/store";
+import { CONFIG_FILE, ISSUES_DIR, LEGACY_WORKSTREAMS_DIR, PROJECTS_DIR, REVIEWS_FILE, slugify, Workspace, type CreateIssueInput } from "../core/store";
 import type { Issue, Project } from "../core/types";
 import { ObsidianFs } from "./obsidianFs";
 import { DEFAULT_SETTINGS, SublinearSettingTab, type SublinearSettings } from "./settings";
@@ -95,6 +96,8 @@ export default class SublinearPlugin extends Plugin {
         this.ws.forgetPath(rel);
         this.changed();
       } else this.ws.reloadIssueFile(rel).then(() => this.changed());
+    } else if (rel === REVIEWS_FILE) {
+      this.ws.reloadReviews().then(() => this.changed());
     } else if (rel === CONFIG_FILE || rel.startsWith(PROJECTS_DIR + "/") || rel.startsWith(LEGACY_WORKSTREAMS_DIR + "/")) {
       if (this.reloadTimer) window.clearTimeout(this.reloadTimer);
       this.reloadTimer = window.setTimeout(() => this.reload(), 150);
@@ -129,6 +132,12 @@ export default class SublinearPlugin extends Plugin {
     sb.createSpan({ text: `☰ ${week} this week`, attr: { "aria-label": "Open issues planned for this week" } });
     if (due.length) sb.createSpan({ cls: overdue ? "tl-statusbar-overdue" : "", text: ` · ${overdue ? `${overdue} overdue` : `${due.length} due today`}` });
     if (review.length + questions.length) sb.createSpan({ text: ` · ${review.length + questions.length} need you`, attr: { "aria-label": "Inbox" } });
+    const toReview = reviewCount(ws);
+    if (toReview.events) {
+      const r = sb.createSpan({ cls: "tl-statusbar-review", text: ` · 👁 ${toReview.events} agent update${toReview.events > 1 ? "s" : ""} to review` });
+      r.setAttr("aria-label", "Open Activity");
+      r.onclick = (e) => (e.stopPropagation(), this.activateView("activity"));
+    }
     if (live) sb.createSpan({ cls: "tl-statusbar-live", text: ` · ⚡ ${live} agent${live > 1 ? "s" : ""}` });
   }
 
@@ -333,6 +342,7 @@ export default class SublinearPlugin extends Plugin {
 
     this.addCommand({ id: "open", name: "Open Sublinear", callback: () => this.activateView() });
     this.addCommand({ id: "open-inbox", name: "Open inbox", callback: () => this.activateView("inbox") });
+    this.addCommand({ id: "open-activity", name: "Open activity (review agent work)", callback: () => this.activateView("activity") });
     this.addCommand({ id: "open-week", name: "Open this week", callback: () => this.activateView("week") });
     this.addCommand({ id: "open-backlog", name: "Open backlog", callback: () => this.activateView("backlog") });
     this.addCommand({

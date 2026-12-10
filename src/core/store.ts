@@ -1,5 +1,5 @@
 import { parseDue, resolveWeek, weekOf, ymd } from "./dates";
-import { formatLink, linkUrl } from "./links";
+import { formatLink, linkUrl, parseLink } from "./links";
 import { checklistProgress, normaliseStatus, parseIssue, parseProject, serializeIssue, serializeProject } from "./markdown";
 import {
   DEFAULT_CONFIG,
@@ -76,11 +76,14 @@ export const PROJECTS_DIR = "projects";
 /** Pre-0.3 workspaces kept areas here; they load as projects. */
 export const LEGACY_WORKSTREAMS_DIR = "workstreams";
 export const CONFIG_FILE = "sublinear.json";
+/** When the user last reviewed agent work, per issue id and per `project:<slug>`. */
+export const REVIEWS_FILE = "reviewed.json";
 
 export class Workspace {
   config: WorkspaceConfig = structuredClone(DEFAULT_CONFIG);
   private issues = new Map<string, Issue>();
   private projects = new Map<string, Project>();
+  private reviews: Record<string, string> = {};
 
   constructor(public fs: SublinearFs, public now: () => Date = () => new Date()) {}
 
@@ -114,6 +117,7 @@ export class Workspace {
     }
     this.issues.clear();
     this.projects.clear();
+    await this.reloadReviews();
     const files = await this.fs.list(ISSUES_DIR);
     await Promise.all(files.filter((f) => f.endsWith(".md")).map((f) => this.reloadIssueFile(`${ISSUES_DIR}/${f}`)));
     for (const dir of [PROJECTS_DIR, LEGACY_WORKSTREAMS_DIR]) {
@@ -123,6 +127,38 @@ export class Workspace {
       for (const p of parsed) if (!this.projects.has(p.slug)) this.projects.set(p.slug, p);
     }
     return this;
+  }
+
+  /** Re-read review state (used by the plugin's file watcher). */
+  async reloadReviews(): Promise<void> {
+    this.reviews = {};
+    if (!(await this.fs.exists(REVIEWS_FILE))) return;
+    try {
+      const raw = JSON.parse(await this.fs.read(REVIEWS_FILE));
+      for (const [k, v] of Object.entries(raw?.reviewed ?? {})) if (typeof v === "string") this.reviews[k] = v;
+    } catch {
+      // Unreadable: treat everything as not yet reviewed.
+    }
+  }
+
+  /** When the user last reviewed agent work on an issue id or `project:<slug>`. */
+  reviewedAt(key: string): string | undefined {
+    return this.reviews[key];
+  }
+
+  /**
+   * Record that the user has reviewed all agent work so far on these issues
+   * (ids) and projects (`project:<slug>`). Only a person can do this: the
+   * point is that a human has looked.
+   */
+  async markReviewed(keys: string[], actor: string): Promise<string> {
+    if (actor.startsWith("agent:"))
+      throw new SublinearError("Only the user can mark agent work as reviewed (in Obsidian, or `sublinear reviewed …` in their own terminal)");
+    await this.reloadReviews();
+    const at = this.stamp();
+    for (const k of keys) this.reviews[k] = at;
+    await this.fs.write(REVIEWS_FILE, JSON.stringify({ reviewed: this.reviews }, null, 2) + "\n");
+    return at;
   }
 
   /** Re-read a single issue file (used by the plugin's file watcher). */
@@ -391,14 +427,16 @@ export class Workspace {
     return { open: items.length - done - canceled, done, total: items.length - canceled };
   }
 
-  async saveProject(p: Omit<Project, "path" | "extra" | "links" | "notes"> & Partial<Pick<Project, "path" | "extra" | "links" | "notes">>): Promise<Project> {
+  async saveProject(
+    p: Omit<Project, "path" | "extra" | "links" | "notes" | "activity"> & Partial<Pick<Project, "path" | "extra" | "links" | "notes" | "activity">>,
+  ): Promise<Project> {
     if (p.parent) {
       if (!this.projects.has(p.parent)) p.parent = this.resolveProject(p.parent);
       if (p.parent === p.slug || this.ancestors(p.parent).some((a) => a.slug === p.slug))
         throw new SublinearError(`${p.slug} can't be inside ${p.parent}: that would make a loop`);
     }
     await this.fs.mkdir(PROJECTS_DIR);
-    const full: Project = { links: [], notes: "", extra: {}, ...p, path: p.path ?? `${PROJECTS_DIR}/${p.slug}.md` };
+    const full: Project = { links: [], notes: "", activity: [], extra: {}, ...p, path: p.path ?? `${PROJECTS_DIR}/${p.slug}.md` };
     await this.fs.write(full.path, serializeProject(full));
     this.projects.set(full.slug, full);
     return full;
@@ -432,34 +470,62 @@ export class Workspace {
       const fromRef = input.name && input.name.trim() !== ref.trim();
       const s = input.slug ?? (slugify(fromRef ? ref : name, 40) || "project");
       if (this.projects.has(s)) throw new SublinearError(`A project with slug ${s} already exists`, "conflict");
-      p = { slug: s, name, status: "active", links: [], notes: "", extra: {}, path: `${PROJECTS_DIR}/${s}.md` };
+      p = { slug: s, name, status: "active", links: [], notes: "", activity: [], extra: {}, path: `${PROJECTS_DIR}/${s}.md` };
     }
+    const at = this.stamp();
+    // A new project's starting settings are part of "Created project".
+    const log = (text: string) => void (created || p.activity.push({ at, actor, text }));
+    if (created) p.activity.push({ at, actor, text: "Created project" });
 
-    if (input.name && !created) p.name = input.name.trim();
+    if (input.name?.trim() && !created && input.name.trim() !== p.name) {
+      log(`Renamed ${p.name} → ${input.name.trim()}`);
+      p.name = input.name.trim();
+    }
     if (input.status) {
       const st = input.status.toLowerCase();
       if (!["active", "paused", "done"].includes(st)) throw new SublinearError(`Project status is active, paused or done (got "${input.status}")`);
+      if (st !== p.status) log(`Status ${p.status} → ${st}`);
       p.status = st as Project["status"];
     }
-    if (input.parent !== undefined) p.parent = input.parent ? this.resolveProject(input.parent) : undefined;
-    if (input.target !== undefined) p.target = input.target ? this.dueInput(input.target) : undefined;
-    if (input.notes !== undefined) p.notes = input.notes.trim();
+    if (input.parent !== undefined) {
+      const parent = input.parent ? this.resolveProject(input.parent) : undefined;
+      if (parent !== p.parent) log(`Parent ${p.parent ?? "none"} → ${parent ?? "none"}`);
+      p.parent = parent;
+    }
+    if (input.target !== undefined) {
+      const target = input.target ? this.dueInput(input.target) : undefined;
+      if (target !== p.target) log(`Target ${p.target ?? "none"} → ${target ?? "none"}`);
+      p.target = target;
+    }
+    if (input.notes !== undefined && input.notes.trim() !== p.notes) {
+      log(input.notes.trim() ? "Rewrote the notes" : "Cleared the notes");
+      p.notes = input.notes.trim();
+    }
     if (input.removeLink) {
       const url = linkUrl(input.removeLink);
       const i = p.links.findIndex((l) => linkUrl(l) === url);
       if (i === -1) throw new SublinearError(`${p.slug} has no link ${url}`, "not_found");
+      log(`Removed link ${linkText(p.links[i])}`);
       p.links = p.links.filter((_, j) => j !== i);
     }
     if (input.link?.trim()) {
       const url = input.link.trim();
       const i = p.links.findIndex((l) => linkUrl(l) === url);
       const entry = formatLink(url, input.title);
-      if (i === -1) p.links = [...p.links, entry];
-      else if (input.title) p.links = p.links.map((l, j) => (j === i ? entry : l)); // re-adding with a title renames
+      if (i === -1) {
+        p.links = [...p.links, entry];
+        log(`Added link ${linkText(entry)}`);
+      } else if (input.title && p.links[i] !== entry) {
+        // Re-adding with a title renames.
+        p.links = p.links.map((l, j) => (j === i ? entry : l));
+        log(`Renamed link ${linkText(entry)}`);
+      }
     }
     if (input.note?.trim()) {
-      const entry = `### ${ymd(this.now())} · ${actor}\n${input.note.trim()}`;
+      const note = input.note.trim();
+      const entry = `### ${ymd(this.now())} · ${actor}\n${note}`;
       p.notes = p.notes.trim() ? `${p.notes.trim()}\n\n${entry}` : entry;
+      log(`Added a note: ${note.replace(/\s+/g, " ").slice(0, 120)}${note.length > 120 ? "…" : ""}`);
     }
     return { project: await this.saveProject(p), created };
   }
@@ -691,6 +757,12 @@ export class Workspace {
     this.log(issue, actor, `${checked ? "Checked" : "Unchecked"} "${m[4].trim()}"`);
     return this.persist(issue, actor);
   }
+}
+
+/** "Cutover plan (https://…)" or a bare URL, for activity lines. */
+function linkText(entry: string): string {
+  const l = parseLink(entry);
+  return l.title ? `${l.title} (${l.url})` : l.url;
 }
 
 export function slugify(s: string, max = 48): string {

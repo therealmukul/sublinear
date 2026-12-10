@@ -100,6 +100,22 @@ describe("sublinear CLI", () => {
     expect(file).not.toMatch(/claimed_by|lease_until/);
   });
 
+  it("shows who did what and keeps agent work unreviewed until the user reviews it", () => {
+    const out = tl(["activity"], "mukul");
+    expect(out).toMatch(/🤖 agent:claude {2}Started work {3}← not reviewed/);
+    expect(out).toMatch(/👤 mukul {2}Created issue/);
+    expect(tl(["status"], "mukul")).toMatch(/Agent work the user hasn't reviewed yet: \d+ updates? on \d+ items?/);
+    const queue = JSON.parse(tl(["activity", "--unreviewed", "--json"], "mukul"));
+    expect(queue.events.length).toBeGreaterThan(0);
+    expect(queue.events.every((e: any) => e.agent && !e.reviewed)).toBe(true);
+    expect(() => tl(["reviewed", "all"])).toThrow(/Only the user/);
+    expect(tl(["reviewed", "all"], "mukul")).toContain("All agent work is reviewed.");
+    expect(tl(["review"], "mukul")).toContain("All agent work has been reviewed.");
+    tl(["project", "api", "--link", "https://figma.com/file/x", "--title", "Mocks"]);
+    expect(tl(["activity", "api", "--unreviewed"], "mukul")).toContain("🤖 agent:claude  Added link Mocks (https://figma.com/file/x)");
+    expect(fs.readFileSync(path.join(wsDir, "projects", "api.md"), "utf8")).toMatch(/## Activity\n\n- .* · mukul · Created project/);
+  });
+
   it("migrates a v1 workspace", () => {
     fs.mkdirSync(path.join(wsDir, "workstreams"), { recursive: true });
     fs.writeFileSync(path.join(wsDir, "workstreams", "hiring.md"), "---\nname: Hiring\nstatus: active\n---\n# Hiring\n\nLoops.\n");
@@ -145,7 +161,7 @@ describe("sublinear MCP server", () => {
     const byId = Object.fromEntries(lines.map((l) => [l.id, l]));
     expect(byId[1].result.serverInfo.name).toBe("sublinear");
     expect(byId[2].result.tools.map((t: any) => t.name).sort()).toEqual(
-      ["sublinear_comment", "sublinear_create", "sublinear_done", "sublinear_get", "sublinear_list", "sublinear_project", "sublinear_report", "sublinear_start", "sublinear_status", "sublinear_update"].sort(),
+      ["sublinear_activity", "sublinear_comment", "sublinear_create", "sublinear_done", "sublinear_get", "sublinear_list", "sublinear_project", "sublinear_report", "sublinear_start", "sublinear_status", "sublinear_update"].sort(),
     );
     expect(byId[3].result.content[0].text).toMatch(/Created SL-\d+/);
     expect(byId[4].result.isError).toBe(true);

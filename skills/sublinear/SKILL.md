@@ -73,6 +73,14 @@ due-this-week items first, then carry-over, then important backlog items. Keep
 it realistic (roughly 5 to 10 items), tell the user what you planned and what
 you left out, and don't move items they planned themselves without saying so.
 
+**Activity and review:** the user reviews everything agents do. `sublinear activity`
+shows who did what across issues and projects (👤 people, 🤖 agents), and
+`sublinear activity --unreviewed` (or `sublinear review`) lists agent work they
+haven't looked at yet. Use it for "what did the agents do today?" or "catch me
+up", and offer to walk them through unreviewed work item by item, with links to
+the output. Never mark work reviewed yourself: only the user can, in Obsidian or
+with `sublinear reviewed …` in their own terminal (the tools refuse agents).
+
 **Reports:** `sublinear report` gives you an accurate markdown draft. Tighten
 the wording, keep the issue ids, and don't invent progress that isn't in the tracker.
 
@@ -105,6 +113,8 @@ sublinear done SL-12 --summary "Drafted [[Stripe v3 rollout plan]]; open questio
 
 - File every new issue under the right project; ask if unsure.
 - Don't mark the user's issues Done unless they ask, and don't delete files under `Sublinear/`.
+- Everything you change is shown to the user as agent work to review. Say what you did in a comment or summary
+  so the review is quick.
 - Prefer the CLI/MCP over editing the markdown by hand. If you do edit by hand,
   keep the YAML frontmatter valid.
 - Add `--json` to any command for structured output.

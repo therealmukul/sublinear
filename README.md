@@ -79,7 +79,7 @@ least once. Check with `node --version`. If Node is missing, stop and tell the u
 | Where | What |
 |---|---|
 | `<vault>/.obsidian/plugins/sublinear/` | The plugin files. Sublinear is also added to `community-plugins.json`. |
-| `<vault>/Sublinear/` | The workspace: `sublinear.json`, `issues/` and `projects/` (plus `reports/` once you write one). Nothing else in the vault is touched. |
+| `<vault>/Sublinear/` | The workspace: `sublinear.json`, `issues/` and `projects/` (plus `reviewed.json` and `reports/` once you use them). Nothing else in the vault is touched. |
 | `~/.sublinear/sublinear.cjs`, `~/.local/bin/sublinear` | The `sublinear` CLI and a small launcher script on your PATH. |
 | `~/.config/sublinear/config.json` | Makes this vault the default workspace, so `sublinear` works from any folder. |
 | `~/.claude/skills/sublinear/SKILL.md` | Teaches every Claude Code session where your work lives and how to use it. |
@@ -127,10 +127,16 @@ sublinear add "Write the cutover plan +stripe due:fri week:this !"
 
 ### In Obsidian
 
-The sidebar has three places and your projects:
+The sidebar has four places and your projects:
 
 - **Inbox:** work your agents handed back for review, questions they asked you, and what they're working on
   right now.
+- **Activity:** everything people and agents did, across every issue and project, newest first. Each entry
+  is tagged **Agent** or **Person**, and agent work is highlighted until you've reviewed it. *Needs review*
+  lists only agent work you haven't looked at yet, grouped by issue or project, with comments and work
+  summaries in full; mark each one reviewed, or all at once. *Everything* is the full timeline by day, filterable
+  to agents or people. The sidebar count, the status bar and banners on issues and projects show how much
+  agent work is waiting for you, so nothing an agent did goes unseen.
 - **Week:** *Today* (in progress, due or overdue), *This week* (what you planned), *Due this week, not
   planned* (with *Plan all*), *Carried over* from earlier weeks (with *Move all to this week*), and *Done*.
   Arrows step to next week or back. *Standup* and *Weekly report* write a note from your actual activity.
@@ -175,7 +181,12 @@ agent and open Obsidian only when you want to look. Ask in plain language. Some 
 When an agent does a task for you, it starts it (other agents then leave it alone for 30 minutes, renewed by
 every change it makes), posts progress comments you see live, puts its output in a vault note, and hands the
 issue back **In Review** with a summary. You approve it, or request changes with a comment the agent sees in
-`sublinear status`. Every change records who made it (`mukul` or `agent:claude`) in the issue file.
+`sublinear status`. Every change records who made it (`mukul` or `agent:claude`) in the issue or project file.
+
+**You stay in control.** Everything an agent does (status changes, comments, checklist ticks, links, project
+notes) counts as *unreviewed* until you look at it in **Activity** and mark it reviewed (or run
+`sublinear reviewed <ids|all>` in your own terminal). Agents can't mark their own work reviewed: the tools
+refuse. Approving or sending back an issue in review also marks it reviewed.
 
 To hand work to an agent, delegate it (`d` in Obsidian, `@claude` in quick add, or `--agent claude`). Obsidian
 copies a launch command for a terminal, or a running agent picks it up with `sublinear start`.
@@ -204,6 +215,9 @@ sublinear project <name|slug> [--name n] [--parent p] [--target date] [--status 
 sublinear start [SL-12] [-p project]      no id: the next issue delegated to you
 sublinear done SL-12 [--summary "…"] [--link url] [--complete]
 sublinear report [--standup] [--since 7d] [-p project]
+sublinear activity [id|project] [--since 7d] [--unreviewed] [--agents|--people]
+sublinear review                          agent work you haven't reviewed yet
+sublinear reviewed <id|project…|all>      mark it reviewed (people only)
 sublinear where | migrate | setup --vault <path> | init | skill | mcp | tools | call <tool> '<json>'
 ```
 
@@ -224,8 +238,9 @@ parent, then `~/.config/sublinear/config.json` (written by setup, so it works fr
 
 ### MCP tools
 
-Ten tools: `sublinear_status`, `sublinear_list`, `sublinear_get`, `sublinear_create`, `sublinear_update`,
-`sublinear_comment`, `sublinear_start`, `sublinear_done`, `sublinear_report`, `sublinear_project`.
+Eleven tools: `sublinear_status`, `sublinear_list`, `sublinear_get`, `sublinear_create`, `sublinear_update`,
+`sublinear_comment`, `sublinear_start`, `sublinear_done`, `sublinear_report`, `sublinear_project`,
+`sublinear_activity`.
 
 The server has no dependencies (JSON-RPC over stdio) and re-reads the files on every call, so it always sees
 edits made in Obsidian.
@@ -268,7 +283,8 @@ Drafted the rollout section in [[Stripe v3 cutover]].
 
 Projects (`Sublinear/projects/<slug>.md`) have `name`, `status` (`active` is the default and isn't written;
 `paused`, `done`), `parent`, `target` and `links`. Everything below the title is the project's notes, yours to
-write freely; agents read it as background. `links` can be bare URLs or titled markdown links:
+write freely; agents read it as background. Changes made through Sublinear (by you or an agent) are logged in a
+`## Activity` list at the end, like issues. `links` can be bare URLs or titled markdown links:
 
 ```markdown
 ---
@@ -284,6 +300,8 @@ Move billing to Stripe v3 without double-charging anyone.
 ### 2026-12-10 · mukul
 Decided: dual-write for two weeks.
 ```
+
+`Sublinear/reviewed.json` records when you last reviewed agent work on each issue and project.
 
 You can edit any of these files by hand; unknown frontmatter keys are kept. Labels and agent launch commands
 are configured in `Sublinear/sublinear.json`.

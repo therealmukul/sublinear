@@ -83,6 +83,14 @@ export function avatar(parent: HTMLElement, who: string | undefined, opts: { liv
   return el;
 }
 
+/** A small "Agent" / "Person" tag next to a name, so who did what is never ambiguous. */
+export function whoTag(parent: HTMLElement, who: string): HTMLElement {
+  const agent = isAgent(who);
+  const el = parent.createSpan({ cls: "tl-who" + (agent ? " is-agent" : " is-person"), text: agent ? "Agent" : "Person" });
+  el.setAttribute("aria-label", agent ? `${who} is an AI agent` : `${who} is a person`);
+  return el;
+}
+
 export function labelChip(parent: HTMLElement, name: string, color?: string): HTMLElement {
   const chip = parent.createSpan({ cls: "tl-label" });
   const dot = chip.createSpan({ cls: "tl-label-dot" });
