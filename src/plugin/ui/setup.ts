@@ -80,7 +80,7 @@ export class AgentSetupModal extends Modal {
 
     contentEl.createEl("h4", { text: "Try asking your agent" });
     this.codeRow(contentEl, "Plan", "What's on my plate this week? Plan the rest of it — anything overdue first.");
-    this.codeRow(contentEl, "Capture", "Add a task to review Priya's design doc by Thursday under the Payments workstream.");
+    this.codeRow(contentEl, "Capture", "Add a task to review Priya's design doc by Thursday in the Payments project.");
     this.codeRow(contentEl, "Report", "Write my standup from Sublinear.");
   }
 

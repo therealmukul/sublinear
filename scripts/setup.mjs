@@ -71,4 +71,4 @@ Done. Next:
      If Sublinear doesn't appear: Settings → Community plugins → Turn on community plugins, then enable Sublinear.
   2. Click the ✓ "Open Sublinear" ribbon icon (or Cmd/Ctrl+P → "Sublinear: Open").
   3. Restart running Claude Code / Codex sessions and quit + reopen the Claude desktop app,
-     then try: "What's on my plate this week?" or "Set up my workstreams in Sublinear."`);
+     then try: "What's on my plate this week?" or "Set up my projects in Sublinear."`);

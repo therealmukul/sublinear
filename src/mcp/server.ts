@@ -13,10 +13,10 @@ import { runTool, TOOLS } from "../agent/tools";
 
 const VERSION = "0.1.0";
 
-const INSTRUCTIONS = `Sublinear is the user's personal work manager: every task across their workstreams (ongoing areas like "Payments platform" or "On-call") and projects (finite efforts with target dates), stored as markdown in their Obsidian vault.
-Use it whenever the user talks about their tasks, week, priorities, deadlines, standups or status updates.
-Orient with sublinear_status and sublinear_projects. Capture with sublinear_create, always under the right project/workstream, with a due date or cycle when one is mentioned. Plan with sublinear_week and sublinear_plan. Summarise with sublinear_report (standup or weekly).
-When you do a task yourself: sublinear_context → sublinear_claim → work (sublinear_note for progress; put drafts in vault notes and [[link]] them) → sublinear_done with a summary (moves to In Review for the user). Ask questions with sublinear_comment and stop.`;
+const INSTRUCTIONS = `Sublinear is the user's personal work manager: every task they have, across their projects (ongoing areas like "On-call" or efforts with a target date like "Stripe v3 migration"), stored as markdown in their Obsidian vault. Each project also keeps free-form notes and links (Google Docs, Sheets, tickets).
+Use it whenever the user talks about their tasks, week, priorities, deadlines, standups, status updates, or a project's documents and decisions.
+Orient with sublinear_status (it lists project slugs). Read with sublinear_get (an issue, or a project with full: true). Capture with sublinear_create under the right project, with a due date or week when one is mentioned. Plan and edit with sublinear_update (several ids at once). Save project context with sublinear_project (note, link). Summarise with sublinear_report.
+When you do a task yourself: sublinear_get → sublinear_start → work (sublinear_comment for progress or questions; put drafts in vault notes and [[link]] them) → sublinear_done with a summary (moves it to In Review for the user).`;
 
 type Json = Record<string, any>;
 

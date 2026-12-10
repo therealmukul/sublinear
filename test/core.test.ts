@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildContext, buildProjectContext, buildWorkstreamContext } from "../src/core/context";
+import { buildIssueContext, buildProjectContext } from "../src/core/context";
 import { formatLink, linkKind, parseLink } from "../src/core/links";
-import { cycleOf, cycleStart, parseDue, parseSince, resolveCycle, ymd } from "../src/core/dates";
-import { checklistProgress, extractWikilinks, parseIssue, parseProject, parseWorkstream, serializeIssue, serializeProject, serializeWorkstream } from "../src/core/markdown";
+import { parseDue, parseSince, resolveWeek, weekOf, weekStart, ymd } from "../src/core/dates";
+import { checklistProgress, extractWikilinks, parseIssue, parseProject, serializeIssue, serializeProject } from "../src/core/markdown";
 import { buildReport } from "../src/core/report";
 import { parseQuickAdd } from "../src/core/quickadd";
 import { Workspace, type SublinearFs } from "../src/core/store";
-import { DEFAULT_CONFIG } from "../src/core/types";
 
 class MemFs implements SublinearFs {
   files = new Map<string, string>();
@@ -52,10 +51,15 @@ describe("markdown format", () => {
   it("round-trips an issue with comments, activity and unknown keys", () => {
     const src = `---
 id: SL-7
+title: Fix the thing
 status: In Progress
-priority: high
+important: true
+project: web
+week: 2026-W50
+due: 2026-12-11
 labels: [bug, auth]
-blocked_by: SL-3, SL-4
+agent: claude
+links: ["[Spec](https://docs.google.com/document/d/1)"]
 custom_field: keep me
 created: 2026-12-01T00:00:00.000Z
 ---
@@ -81,10 +85,7 @@ Second
 - 2026-12-01T00:00:00.000Z · mukul · Created issue
 `;
     const i = parseIssue(src, "issues/SL-7.md");
-    expect(i.title).toBe("Fix the thing");
-    expect(i.priority).toBe(2);
-    expect(i.labels).toEqual(["bug", "auth"]);
-    expect(i.blockedBy).toEqual(["SL-3", "SL-4"]);
+    expect(i).toMatchObject({ title: "Fix the thing", important: true, project: "web", week: "2026-W50", due: "2026-12-11", agent: "claude", labels: ["bug", "auth"] });
     expect(i.extra.custom_field).toBe("keep me");
     expect(i.comments.map((c) => c.author)).toEqual(["mukul", "agent:claude"]);
     expect(i.comments[0].body).toContain("Not a heading");
@@ -96,34 +97,74 @@ Second
     expect({ ...again, path: "" }).toEqual({ ...i, path: "" });
   });
 
+  it("writes only the properties that are set", () => {
+    const i = parseIssue("---\nid: SL-1\ntitle: Plain\nstatus: Todo\ncreated: 2026-12-01T00:00:00.000Z\n---\n# Plain\n", "issues/SL-1.md");
+    const out = serializeIssue(i);
+    expect(out).not.toMatch(/important|labels|links|agent|week|project/);
+  });
+
+  it("reads v1 files and rewrites them in the new shape", () => {
+    const legacy = parseIssue(
+      "---\nid: SL-3\ntitle: Old\nstatus: Backlog\npriority: high\ncycle: 2026-W49\nworkstream: payments\nassignee: agent:codex\nestimate: 3\npr: https://x/pr/1\nlinks: [https://doc]\n---\n# Old\n",
+      "issues/SL-3.md",
+    );
+    expect(legacy).toMatchObject({ status: "Todo", important: true, week: "2026-W49", project: "payments", agent: "codex", links: ["https://doc", "https://x/pr/1"] });
+    const out = serializeIssue(legacy);
+    for (const gone of ["priority:", "cycle:", "workstream:", "assignee:", "pr:", "Backlog"]) expect(out).not.toContain(gone);
+    expect(parseIssue(out, legacy.path)).toMatchObject({ status: "Todo", important: true, week: "2026-W49", project: "payments", agent: "codex" });
+    // A human assignee is kept as-is (we no longer model people).
+    expect(parseIssue("---\nid: SL-4\nassignee: sam\npriority: 3\n---\n# T\n", "issues/SL-4.md")).toMatchObject({ important: false, extra: { assignee: "sam" } });
+  });
+
   it("survives files without frontmatter or with broken YAML", () => {
     expect(parseIssue("just text", "issues/SL-9.md").id).toBe("SL-9");
     expect(parseIssue("---\n: : :\n  - [\n---\nbody", "issues/SL-2.md").description).toBe("body");
   });
 
   it("escapes comment bodies that look like comment headings", () => {
-    const { ...base } = parseIssue("---\nid: SL-1\n---\n# T\n", "issues/SL-1.md");
+    const base = parseIssue("---\nid: SL-1\n---\n# T\n", "issues/SL-1.md");
     base.comments = [{ author: "a", at: "2026-01-01T00:00:00.000Z", body: "### b · 2026-01-01T00:00:00.000Z\nhi" }];
     const back = parseIssue(serializeIssue(base), base.path);
     expect(back.comments).toHaveLength(1);
+  });
+
+  it("round-trips projects: notes are the whole body", () => {
+    const p = parseProject(
+      '---\nname: Stripe v3\nparent: payments\ntarget: 2027-03-31\nlinks: ["[Cutover plan](https://docs.google.com/document/d/1)", https://jira/PAY-1]\nowner_team: billing\n---\n# Stripe v3\n\nMove billing over.\n\n### 2026-12-08 · mukul\nUse the [[Design]] doc.\n',
+      "projects/stripe.md",
+    );
+    expect(p).toMatchObject({ slug: "stripe", status: "active", parent: "payments", target: "2027-03-31", extra: { owner_team: "billing" } });
+    expect(p.notes).toBe("Move billing over.\n\n### 2026-12-08 · mukul\nUse the [[Design]] doc.");
+    expect(parseProject(serializeProject(p), p.path)).toEqual(p);
+    expect(serializeProject(p)).not.toContain("status:");
+  });
+
+  it("folds v1 projects and workstreams into the new project shape", () => {
+    const old = parseProject(
+      "---\nname: Stripe v3\nstatus: planned\nworkstream: payments\nlead: mukul\n---\n# Stripe v3\n\nMove billing over.\n\n## Context\n\nKickoff notes.\n",
+      "projects/stripe.md",
+    );
+    expect(old).toMatchObject({ status: "active", parent: "payments" });
+    expect(old.notes).toContain("Move billing over.");
+    expect(old.notes).toContain("Kickoff notes.");
+    expect(serializeProject(old)).not.toContain("workstream:");
+    expect(parseProject("---\nname: X\nstatus: completed\n---\n# X\n", "projects/x.md").status).toBe("done");
   });
 });
 
 describe("quick add", () => {
   it("parses tokens", () => {
-    const q = parseQuickAdd("Fix login redirect p1 #bug #auth @claude +web ^SL-3 !SL-9 ~3 >in-progress", DEFAULT_CONFIG);
-    expect(q).toMatchObject({
+    expect(parseQuickAdd("Fix login redirect #bug #auth @claude +web due:fri week:next !")).toEqual({
       title: "Fix login redirect",
-      priority: 1,
       labels: ["bug", "auth"],
-      assignee: "agent:claude",
+      agent: "claude",
       project: "web",
-      parent: "SL-3",
-      blockedBy: ["SL-9"],
-      estimate: 3,
-      status: "in progress",
+      due: "fri",
+      week: "next",
+      important: true,
     });
-    expect(parseQuickAdd("Talk to @sam", DEFAULT_CONFIG).assignee).toBe("sam");
+    expect(parseQuickAdd("Plan cycle:this").week).toBe("this");
+    expect(parseQuickAdd("Talk to @agent:codex").agent).toBe("codex");
   });
 });
 
@@ -142,77 +183,76 @@ describe("workspace", () => {
   it("logs field changes and manages completedAt", async () => {
     const { ws } = await fresh();
     const i = await ws.create({ title: "A" }, "mukul");
-    const u = await ws.update(i.id, { status: "done", priority: 2, labels: ["bug"] }, "mukul");
+    const u = await ws.update(i.id, { status: "done", important: true, labels: ["bug"] }, "mukul");
     expect(u.status).toBe("Done");
     expect(u.completedAt).toBeDefined();
-    expect(u.activity.map((a) => a.text)).toEqual([
-      "Created issue",
-      "Status Todo → Done",
-      "Priority No priority → High",
-      "Labels none → bug",
-    ]);
+    expect(u.activity.map((a) => a.text)).toEqual(["Created issue", "Status Todo → Done", "Important no → yes", "Labels none → bug"]);
     const r = await ws.update(i.id, { status: "todo" }, "mukul");
     expect(r.completedAt).toBeUndefined();
   });
 
-  it("resolves loose status names", async () => {
+  it("has five fixed statuses and derives the backlog from having no week", async () => {
     const { ws } = await fresh();
     expect(ws.resolveStatus("wip")).toBe("In Progress");
     expect(ws.resolveStatus("review")).toBe("In Review");
     expect(ws.resolveStatus("cancelled")).toBe("Canceled");
+    expect(ws.resolveStatus("backlog")).toBe("Todo");
     expect(() => ws.resolveStatus("nope")).toThrow(/Unknown status/);
+    const a = await ws.create({ title: "Someday" }, "m");
+    const b = await ws.create({ title: "Now", week: "this" }, "m");
+    expect(ws.query({ backlog: true }).map((i) => i.id)).toEqual([a.id]);
+    await ws.update(b.id, { week: undefined }, "m");
+    expect(ws.query({ backlog: true })).toHaveLength(2);
   });
 
-  it("enforces exclusive leases between agents", async () => {
+  it("start claims; any change by the claimant renews; finishing releases", async () => {
     const { ws, c } = await fresh();
-    const i = await ws.create({ title: "A" }, "mukul");
-    const claimed = await ws.claim(i.id, "agent:claude");
-    expect(claimed.status).toBe("In Progress");
-    expect(claimed.assignee).toBe("agent:claude");
-    await expect(ws.claim(i.id, "agent:codex")).rejects.toThrow(/claimed by agent:claude/);
-    c.advance(31 * 60_000); // lease expires
-    const stolen = await ws.claim(i.id, "agent:codex");
-    expect(stolen.claimedBy).toBe("agent:codex");
-    await expect(ws.heartbeat(i.id, "agent:claude")).rejects.toThrow(/not claimed/);
+    const i = await ws.create({ title: "A", agent: "claude" }, "mukul");
+    const started = await ws.start(i.id, "agent:claude");
+    expect(started).toMatchObject({ status: "In Progress", claimedBy: "agent:claude" });
+    await expect(ws.start(i.id, "agent:codex")).rejects.toThrow(/being worked on by agent:claude/);
+    c.advance(25 * 60_000);
+    await ws.comment(i.id, "halfway", "agent:claude"); // renews the claim
+    c.advance(25 * 60_000);
+    expect(ws.isLeaseActive(ws.require(i.id))).toBe(true);
+    c.advance(31 * 60_000); // silent for too long: claim lapses
+    expect(ws.isLeaseActive(ws.require(i.id))).toBe(false);
+    const taken = await ws.start(i.id, "agent:codex");
+    expect(taken.claimedBy).toBe("agent:codex");
+    const done = await ws.finish(i.id, "agent:codex", { summary: "Drafted [[Plan]]", links: ["https://x/doc"] });
+    expect(done).toMatchObject({ status: "In Review", claimedBy: undefined, links: ["https://x/doc"] });
+    await expect(ws.finish(i.id, "agent:codex", {})).rejects.toThrow(/summary is required/);
+    expect((await ws.finish(i.id, "mukul", {})).status).toBe("Done");
   });
 
-  it("refuses to claim blocked issues and next() skips them", async () => {
-    const { ws } = await fresh();
-    const blocker = await ws.create({ title: "Blocker", priority: 4 }, "m");
-    const blocked = await ws.create({ title: "Blocked", priority: 1, blockedBy: [blocker.id] }, "m");
-    await expect(ws.claim(blocked.id, "agent:x")).rejects.toThrow(/blocked by SL-1/);
-    expect(ws.next("agent:x")?.id).toBe(blocker.id);
-    await ws.update(blocker.id, { status: "done" }, "m");
-    expect(ws.next("agent:x")?.id).toBe(blocked.id);
-  });
-
-  it("next() prefers explicit assignment, then priority, and skips parents with open children", async () => {
+  it("next() only hands out work delegated to that agent, this week first", async () => {
     const { ws, c } = await fresh();
-    const parent = await ws.create({ title: "Epic", priority: 1 }, "m");
+    await ws.create({ title: "Not delegated", important: true }, "m");
+    await ws.create({ title: "Codex's", agent: "codex" }, "m");
     c.advance(1000);
-    const child = await ws.create({ title: "Child", priority: 3, parent: parent.id }, "m");
+    const later = await ws.create({ title: "Later", agent: "claude", important: true }, "m");
     c.advance(1000);
-    await ws.create({ title: "Someone else's", priority: 1, assignee: "agent:codex" }, "m");
-    expect(ws.next("agent:claude")?.id).toBe(child.id);
-    const mine = await ws.create({ title: "Mine", priority: 4, assignee: "agent:claude" }, "m");
-    expect(ws.next("agent:claude")?.id).toBe(mine.id);
+    const now = await ws.create({ title: "This week", agent: "claude", week: "this" }, "m");
+    expect(ws.next("agent:claude")?.id).toBe(now.id);
+    await ws.update(now.id, { status: "done" }, "m");
+    expect(ws.next("agent:claude")?.id).toBe(later.id);
   });
 
-  it("finishing releases the claim; inbox surfaces new human feedback", async () => {
+  it("inbox surfaces new human feedback; needsYou surfaces reviews and questions", async () => {
     const { ws, c } = await fresh();
-    const i = await ws.create({ title: "A" }, "mukul");
-    await ws.claim(i.id, "agent:claude");
+    const i = await ws.create({ title: "A", agent: "claude" }, "mukul");
+    await ws.start(i.id, "agent:claude");
     c.advance(1000);
-    const done = await ws.update(i.id, { status: "done" }, "agent:claude");
-    expect(done.claimedBy).toBeUndefined();
-    expect(ws.inbox("agent:claude")).toHaveLength(0);
+    await ws.comment(i.id, "Which region first?", "agent:claude");
+    expect(ws.needsYou("mukul").questions.map((x) => x.id)).toEqual([i.id]);
     c.advance(1000);
-    await ws.update(i.id, { status: "todo" }, "mukul");
-    await ws.comment(i.id, "Please handle logout too", "mukul");
+    await ws.comment(i.id, "EU first", "mukul");
+    expect(ws.needsYou("mukul").questions).toHaveLength(0);
     expect(ws.inbox("agent:claude").map((x) => x.id)).toEqual([i.id]);
     c.advance(1000);
-    await ws.comment(i.id, "On it", "agent:claude");
+    await ws.finish(i.id, "agent:claude", { summary: "Done for EU" });
     expect(ws.inbox("agent:claude")).toHaveLength(0);
+    expect(ws.needsYou("mukul").review.map((x) => x.id)).toEqual([i.id]);
   });
 
   it("ticks checklist items by index or text", async () => {
@@ -225,28 +265,21 @@ describe("workspace", () => {
     await expect(ws.check(i.id, 9, "m")).rejects.toThrow();
   });
 
-  it("rejects self references and unknown blockers", async () => {
-    const { ws } = await fresh();
-    const i = await ws.create({ title: "A" }, "m");
-    await expect(ws.update(i.id, { parent: i.id }, "m")).rejects.toThrow(/own parent/);
-    await expect(ws.create({ title: "B", blockedBy: ["SL-99"] }, "m")).rejects.toThrow(/not found/);
+  it("migrates a v1 workspace in place", async () => {
+    const fs = new MemFs();
+    const c = clock();
+    fs.files.set("sublinear.json", JSON.stringify({ version: 1, key: "SL", statuses: [], members: ["sam"], leaseMinutes: 30, labels: [], agents: [] }));
+    fs.files.set("workstreams/payments.md", "---\nname: Payments\nstatus: active\n---\n# Payments\n\nBilling.\n");
+    fs.files.set("projects/stripe.md", "---\nname: Stripe v3\nworkstream: payments\n---\n# Stripe v3\n\nMove billing.\n");
+    fs.files.set("issues/SL-1.md", "---\nid: SL-1\ntitle: Old\nstatus: Backlog\npriority: 1\ncycle: 2026-W50\nproject: stripe\n---\n# Old\n");
+    const ws = new Workspace(fs, c.now);
+    await ws.load();
+    expect(ws.children(undefined).map((p) => p.slug)).toEqual(["payments"]);
+    expect(ws.query({ project: "payments" }).map((i) => i.id)).toEqual(["SL-1"]);
+    expect(await ws.migrate()).toEqual({ issues: 1, projects: 2 });
+    expect(fs.files.get("issues/SL-1.md")).toContain("important: true");
+    expect(fs.files.get("issues/SL-1.md")).toContain("week: 2026-W50");
   });
-
-  it("builds an agent context with linked notes and dependencies", async () => {
-    const { ws } = await fresh();
-    const p = await ws.create({ title: "Epic", description: "Big picture" }, "m");
-    const i = await ws.create({ title: "Do it", parent: p.id, description: "See [[Spec]].\n\n- [ ] a" }, "m");
-    await ws.comment(i.id, "Use the v2 API", "mukul");
-    const md = await buildContext(ws, i.id, {
-      resolve: async (link) => (link === "Spec" ? { link, path: "Spec.md", content: "SPEC BODY" } : undefined),
-    });
-    expect(md).toContain("# SL-2: Do it");
-    expect(md).toContain("## Parent");
-    expect(md).toContain("SPEC BODY");
-    expect(md).toContain("Use the v2 API");
-    expect(md).toContain("sublinear claim SL-2");
-  });
-
 });
 
 describe("dates", () => {
@@ -254,15 +287,15 @@ describe("dates", () => {
   const now = new Date(2026, 11, 8, 10, 0);
 
   it("computes ISO weeks, including across year boundaries", () => {
-    expect(cycleOf(now)).toBe("2026-W50");
-    expect(cycleOf(new Date(2027, 0, 1))).toBe("2026-W53");
-    expect(cycleOf(new Date(2025, 11, 29))).toBe("2026-W01");
-    expect(ymd(cycleStart("2026-W50"))).toBe("2026-12-07");
-    expect(resolveCycle("next", now)).toBe("2026-W51");
-    expect(resolveCycle("last", now)).toBe("2026-W49");
-    expect(resolveCycle("+3", now)).toBe("2026-W53");
-    expect(resolveCycle("2026w5", now)).toBe("2026-W05");
-    expect(() => resolveCycle("soon", now)).toThrow(/Unknown cycle/);
+    expect(weekOf(now)).toBe("2026-W50");
+    expect(weekOf(new Date(2027, 0, 1))).toBe("2026-W53");
+    expect(weekOf(new Date(2025, 11, 29))).toBe("2026-W01");
+    expect(ymd(weekStart("2026-W50"))).toBe("2026-12-07");
+    expect(resolveWeek("next", now)).toBe("2026-W51");
+    expect(resolveWeek("last", now)).toBe("2026-W49");
+    expect(resolveWeek("+3", now)).toBe("2026-W53");
+    expect(resolveWeek("2026w5", now)).toBe("2026-W05");
+    expect(() => resolveWeek("soon", now)).toThrow(/Unknown week/);
   });
 
   it("parses loose due dates", () => {
@@ -283,67 +316,106 @@ describe("dates", () => {
   });
 });
 
-describe("workstreams, projects and planning", () => {
-  it("round-trips projects and workstreams, and folds legacy pr into links", () => {
-    const p = parseProject("---\nname: Stripe v3\nstatus: active\nworkstream: payments\ntarget: 2027-03-31\n---\n# Stripe v3\n\nMove billing over.\n", "projects/stripe.md");
-    expect(p).toMatchObject({ slug: "stripe", workstream: "payments", target: "2027-03-31", description: "Move billing over." });
-    expect(parseProject(serializeProject(p), p.path)).toEqual(p);
-    const w = parseWorkstream("---\nname: Payments\n---\n# Payments\n\nI own this.\n", "workstreams/payments.md");
-    expect(parseWorkstream(serializeWorkstream(w), w.path)).toEqual(w);
-    expect(p.context).toBe("");
-    expect(serializeProject(p)).toContain("## Context");
-    const withCtx = parseProject(
-      '---\nname: Stripe v3\nlinks: ["[Cutover plan](https://docs.google.com/document/d/1)", https://jira/PAY-1]\n---\n# Stripe v3\n\nMove billing over.\n\n## Context\n\nKickoff notes.\n\n### 2026-12-08 · mukul\nUse the [[Design]] doc.\n',
-      "projects/stripe.md",
-    );
-    expect(withCtx).toMatchObject({ description: "Move billing over.", context: "Kickoff notes.\n\n### 2026-12-08 · mukul\nUse the [[Design]] doc." });
-    expect(parseProject(serializeProject(withCtx), withCtx.path)).toEqual(withCtx);
-    const wCtx = parseWorkstream("---\nname: On-call\nlinks: [https://grafana/d/1]\n---\n# On-call\n\nPager duty.\n\n## Context\n\nEscalate to #sre.\n", "workstreams/oncall.md");
-    expect(wCtx).toMatchObject({ links: ["https://grafana/d/1"], description: "Pager duty.", context: "Escalate to #sre." });
-    expect(parseWorkstream(serializeWorkstream(wCtx), wCtx.path)).toEqual(wCtx);
-    const legacy = parseIssue("---\nid: SL-1\ntitle: Old\npr: https://x/pr/1\nlinks: [https://doc]\n---\n# Old\n", "issues/SL-1.md");
-    expect(legacy.links).toEqual(["https://doc", "https://x/pr/1"]);
-    expect(serializeIssue(legacy)).not.toContain("pr:");
-  });
-
+describe("projects and planning", () => {
   async function planned() {
     const f = await fresh();
     const { ws } = f;
-    await ws.saveWorkstream({ slug: "payments", name: "Payments", status: "active", description: "Billing systems." });
-    await ws.saveWorkstream({ slug: "team", name: "Team", status: "active", description: "" });
-    await ws.saveProject({ slug: "stripe", name: "Stripe v3", status: "active", workstream: "payments", target: "2027-03-31", links: [], description: "Migrate billing." });
+    await ws.upsertProject("payments", { name: "Payments", notes: "Billing systems." }, "mukul");
+    await ws.upsertProject("team", { name: "Team" }, "mukul");
+    await ws.upsertProject("stripe", { name: "Stripe v3", parent: "payments", target: "2027-03-31", notes: "Migrate billing." }, "mukul");
     return f;
   }
 
-  it("resolves +slug to a project or a workstream and inherits the project's workstream", async () => {
+  it("nests projects and queries include sub-projects", async () => {
     const { ws } = await planned();
-    const a = await ws.create(parseQuickAdd("Cutover plan +stripe due:fri cycle:this p1"), "mukul");
-    expect(a).toMatchObject({ project: "stripe", workstream: undefined, cycle: ws.currentCycle(), priority: 1 });
+    const a = await ws.create(parseQuickAdd("Cutover plan +stripe due:fri week:this !"), "mukul");
+    expect(a).toMatchObject({ project: "stripe", week: ws.currentWeek(), important: true });
     expect(a.due).toBe(parseDue("fri", ws.now()));
-    expect(ws.workstreamOf(a)).toBe("payments");
-    const b = await ws.create(parseQuickAdd("Hiring loop +team"), "mukul");
-    expect(b).toMatchObject({ project: undefined, workstream: "team" });
+    const b = await ws.create(parseQuickAdd("Hiring loop +Team"), "mukul");
+    expect(b.project).toBe("team");
     await expect(ws.create({ title: "x", project: "nope" }, "mukul")).rejects.toThrow(/Unknown project "nope"/);
-    expect(ws.query({ workstream: "payments" }).map((i) => i.id)).toEqual([a.id]);
-    expect(ws.query({ cycle: "this" }).map((i) => i.id)).toEqual([a.id]);
+    expect(ws.query({ project: "payments" }).map((i) => i.id)).toEqual([a.id]);
+    expect(ws.query({ week: "this" }).map((i) => i.id)).toEqual([a.id]);
     expect(ws.query({ dueBefore: "+7d" }).map((i) => i.id)).toEqual([a.id]);
-    const moved = await ws.update(a.id, { cycle: "next", due: undefined }, "mukul");
-    expect(moved.cycle).toBe(resolveCycle("next", ws.now()));
+    expect(ws.rootOf("stripe")).toBe("payments");
+    expect(ws.counts("payments")).toEqual({ open: 1, done: 0, total: 1 });
+    await expect(ws.upsertProject("payments", { parent: "stripe" }, "mukul")).rejects.toThrow(/loop|inside/i);
+    const moved = await ws.update(a.id, { week: "next", due: undefined }, "mukul");
+    expect(moved.week).toBe(resolveWeek("next", ws.now()));
     expect(moved.due).toBeUndefined();
     expect(moved.activity.at(-1)!.text).toMatch(/^Due 2026-12-1\d → none$/);
   });
 
-  it("next() prefers work planned for this week", async () => {
-    const { ws } = await planned();
-    await ws.create({ title: "Unplanned urgent", priority: 1 }, "mukul");
-    const p = await ws.create({ title: "Planned", priority: 3, cycle: "this" }, "mukul");
-    expect(ws.next("agent:claude")?.id).toBe(p.id);
+  it("keeps notes and links per project, surviving hand edits", async () => {
+    const { ws, fs, c } = await planned();
+    await ws.upsertProject("stripe", { link: "https://docs.google.com/document/d/1" }, "mukul");
+    await ws.upsertProject("Stripe v3", { link: "https://docs.google.com/document/d/1", title: "Cutover plan" }, "mukul");
+    await ws.upsertProject("stripe", { link: "https://docs.google.com/spreadsheets/d/2", title: "Capacity" }, "mukul");
+    await ws.upsertProject("stripe", { note: "Kickoff: ship behind a flag." }, "mukul");
+    const path = ws.project("stripe")!.path;
+    await fs.write(path, (await fs.read(path)).replace("Kickoff:", "Kickoff (edited):"));
+    c.advance(86_400_000);
+    await ws.upsertProject("stripe", { note: "Finance wants weekly updates.", removeLink: "https://docs.google.com/spreadsheets/d/2" }, "agent:claude");
+    await expect(ws.upsertProject("stripe", { removeLink: "https://nope" }, "mukul")).rejects.toThrow(/no link/);
+
+    const p = ws.project("stripe")!;
+    expect(p.links).toEqual(["[Cutover plan](https://docs.google.com/document/d/1)"]);
+    expect(p.notes).toBe("Migrate billing.\n\n### 2026-12-08 · mukul\nKickoff (edited): ship behind a flag.\n\n### 2026-12-09 · agent:claude\nFinance wants weekly updates.");
+    expect(parseProject(await fs.read(path), path)).toEqual(p);
   });
 
-  it("builds standup and weekly reports from activity", async () => {
+  it("puts project and parent-project notes in the agent context", async () => {
+    const { ws } = await planned();
+    await ws.upsertProject("stripe", { link: "https://docs.google.com/document/d/1", title: "Cutover plan" }, "mukul");
+    const i = await ws.create({ title: "Write plan", project: "stripe", week: "this", due: "fri", description: "See [[Spec]].", links: ["https://jira/PAY-1"] }, "mukul");
+    await ws.comment(i.id, "Use the v2 API", "mukul");
+    const md = await buildIssueContext(ws, i.id, {
+      resolve: async (link) => (link === "Spec" ? { link, path: "Spec.md", content: "SPEC BODY" } : undefined),
+    });
+    expect(md).toContain(`# ${i.id}: Write plan`);
+    expect(md).toContain("## Project: Stripe v3");
+    expect(md).toContain("- Google Doc: [Cutover plan](https://docs.google.com/document/d/1)");
+    expect(md).toContain("Migrate billing.");
+    expect(md).toContain("## Part of: Payments\n\nBilling systems.");
+    expect(md).toContain("this week");
+    expect(md).toContain("https://jira/PAY-1");
+    expect(md).toContain("SPEC BODY");
+    expect(md).toContain("Use the v2 API");
+    expect(md).toContain(`sublinear start ${i.id}`);
+  });
+
+  it("writes out every issue in full mode, open first, with a limit", async () => {
     const { ws, c } = await planned();
-    const a = await ws.create({ title: "Ship cutover", project: "stripe", cycle: "this" }, "mukul");
-    const b = await ws.create({ title: "Interview prep", workstream: "team", due: "today" }, "mukul");
+    const a = await ws.create({ title: "Write plan", project: "stripe", important: true, description: "Draft it.\n\n- [x] outline\n- [ ] rollout" }, "mukul");
+    await ws.comment(a.id, "Include rollback", "mukul");
+    const b = await ws.create({ title: "Spike webhooks", project: "stripe" }, "mukul");
+    c.advance(60_000);
+    await ws.update(b.id, { status: "Done" }, "mukul");
+    const d = await ws.create({ title: "Old idea", project: "stripe" }, "mukul");
+
+    const short = await buildProjectContext(ws, "stripe");
+    expect(short).toContain("## Open issues (2 open · 1 done)");
+    expect(short).not.toContain("Spike webhooks");
+
+    const full = await buildProjectContext(ws, "stripe", { full: true });
+    expect(full).toContain("## Issues (2 open · 1 done)");
+    expect(full).toMatch(new RegExp(`### ${a.id} · Write plan\\n\\nTodo · ★ important\\nchecklist 1/2\\n\\nDraft it\\.`));
+    expect(full).toContain("- **mukul** · ");
+    expect(full.indexOf(d.id)).toBeLessThan(full.indexOf("## Closed issues"));
+    expect(full).toMatch(new RegExp(`## Closed issues\\n\\n### ${b.id} · Spike webhooks\\n\\nDone · closed 2026-12-08`));
+    // A parent project's briefing includes its sub-projects' issues.
+    expect(await buildProjectContext(ws, "payments")).toContain("Write plan · Stripe v3");
+
+    const capped = await buildProjectContext(ws, "stripe", { full: true, limit: 1 });
+    expect(capped).toContain(`### ${a.id}`);
+    expect(capped).not.toContain(`### ${d.id}`);
+    expect(capped).toContain("…and 2 more issues not shown");
+  });
+
+  it("builds standup and weekly reports grouped by top-level project", async () => {
+    const { ws, c } = await planned();
+    const a = await ws.create({ title: "Ship cutover", project: "stripe", week: "this" }, "mukul");
+    const b = await ws.create({ title: "Interview prep", project: "team", due: "today" }, "mukul");
     await ws.update(b.id, { status: "In Progress" }, "mukul");
     c.advance(60_000);
     await ws.update(a.id, { status: "Done" }, "agent:claude");
@@ -354,9 +426,7 @@ describe("workstreams, projects and planning", () => {
     expect(weekly).toContain("## Payments");
     expect(weekly).toContain("### Stripe v3 _(target 2027-03-31)_");
     expect(weekly).toContain("## Team");
-    await ws.create({ title: "Pager follow-up", workstream: "payments", status: "In Progress" }, "mukul");
-    expect(buildReport(ws, { since: "7d" }).markdown).toMatch(/### Stripe v3[\s\S]*### Other work\n\n- SL-3 Pager follow-up/);
-    expect(buildReport(ws, { since: "7d", workstream: "team" }).markdown).not.toContain("Ship cutover");
+    expect(buildReport(ws, { since: "7d", project: "team" }).markdown).not.toContain("Ship cutover");
   });
 
   it("parses titled links and recognises what they point at", () => {
@@ -364,91 +434,5 @@ describe("workstreams, projects and planning", () => {
     expect(parseLink("https://github.com/a/b/pull/3")).toEqual({ url: "https://github.com/a/b/pull/3", title: undefined, kind: "GitHub PR" });
     expect(linkKind("https://example.com")).toBe("Link");
     expect(formatLink("https://x", "A [b]")).toBe("[A  b](https://x)");
-  });
-
-  it("keeps a context space per project that agents see", async () => {
-    const { ws, fs, c } = await planned();
-    await ws.addProjectContext("stripe", { link: "https://docs.google.com/document/d/1" }, "mukul");
-    await ws.addProjectContext("Stripe v3", { link: "https://docs.google.com/document/d/1", title: "Cutover plan" }, "mukul");
-    await ws.addProjectContext("stripe", { link: "https://docs.google.com/spreadsheets/d/2", title: "Capacity" }, "mukul");
-    await ws.addProjectContext("stripe", { note: "Kickoff: ship behind a flag." }, "mukul");
-    // A hand edit in Obsidian between agent calls survives the next append.
-    const path = ws.project("stripe")!.path;
-    await fs.write(path, (await fs.read(path)).replace("Kickoff:", "Kickoff (edited):"));
-    c.advance(86_400_000);
-    await ws.addProjectContext("stripe", { note: "Finance wants weekly updates.", removeLink: "https://docs.google.com/spreadsheets/d/2" }, "agent:claude");
-    await expect(ws.addProjectContext("stripe", { removeLink: "https://nope" }, "mukul")).rejects.toThrow(/no link/);
-
-    const p = ws.project("stripe")!;
-    expect(p.links).toEqual(["[Cutover plan](https://docs.google.com/document/d/1)"]);
-    expect(p.context).toMatch(/^### 2026-12-08 · mukul\nKickoff \(edited\): ship behind a flag\.\n\n### 2026-12-09 · agent:claude\nFinance wants weekly updates\.$/);
-    expect(parseProject(await fs.read(path), path)).toEqual(p);
-
-    const i = await ws.create({ title: "Write plan", project: "stripe" }, "mukul");
-    const md = await buildContext(ws, i.id);
-    expect(md).toContain("## Project context — Stripe v3");
-    expect(md).toContain("- Google Doc: Cutover plan — https://docs.google.com/document/d/1");
-    expect(md).toContain("Finance wants weekly updates.");
-    const full = await buildProjectContext(ws, "stripe");
-    expect(full).toContain("- Google Doc: [Cutover plan](https://docs.google.com/document/d/1)");
-    expect(full).toContain(`- ${i.id} [`);
-  });
-
-  it("keeps a context space per workstream that agents see", async () => {
-    const { ws, fs } = await planned();
-    await ws.addWorkstreamContext("Payments", { link: "https://docs.google.com/document/d/run", title: "Runbook" }, "mukul");
-    await ws.addWorkstreamContext("payments", { note: "Finance freeze starts Dec 15." }, "mukul");
-    const w = ws.workstream("payments")!;
-    expect(w.links).toEqual(["[Runbook](https://docs.google.com/document/d/run)"]);
-    expect(parseWorkstream(await fs.read(w.path), w.path)).toEqual(w);
-    // Re-saving the workstream (e.g. renaming it) keeps its context.
-    expect((await ws.saveWorkstream({ ...w, name: "Payments platform" })).context).toBe(w.context);
-
-    const i = await ws.create({ title: "Prep freeze", project: "stripe" }, "mukul");
-    const md = await buildContext(ws, i.id);
-    expect(md).toContain("## Workstream context — Payments platform");
-    expect(md).toContain("- Google Doc: Runbook — https://docs.google.com/document/d/run");
-    expect(md).toContain("Finance freeze starts Dec 15.");
-    const full = await buildWorkstreamContext(ws, "payments");
-    expect(full).toContain("sublinear workstream show payments --full");
-    expect(full).toContain("- **Projects:** Stripe v3 (stripe)");
-    expect(full).toContain(`- ${i.id} [`);
-  });
-
-  it("writes out every issue in full mode, open first, with a limit", async () => {
-    const { ws, c } = await planned();
-    const a = await ws.create({ title: "Write plan", project: "stripe", priority: 1, description: "Draft it.\n\n- [x] outline\n- [ ] rollout" }, "mukul");
-    await ws.comment(a.id, "Include rollback", "mukul");
-    const b = await ws.create({ title: "Spike webhooks", project: "stripe" }, "mukul");
-    c.advance(60_000);
-    await ws.update(b.id, { status: "Done" }, "mukul");
-    const d = await ws.create({ title: "Old idea", project: "stripe", blockedBy: [a.id] }, "mukul");
-
-    const short = await buildProjectContext(ws, "stripe");
-    expect(short).toContain("## Open issues (2 open · 1 done)");
-    expect(short).not.toContain("Spike webhooks");
-
-    const full = await buildProjectContext(ws, "stripe", { full: true });
-    expect(full).toContain("## Issues (2 open · 1 done · 0 canceled)");
-    expect(full).toMatch(new RegExp(`### ${a.id} · Write plan\\n\\nTodo · Urgent[^\\n]*\\nchecklist 1/2\\n\\nDraft it\\.`));
-    expect(full).toContain("- **mukul** · ");
-    expect(full).toContain(`blocked by ${a.id} ⛔`);
-    expect(full.indexOf(d.id)).toBeLessThan(full.indexOf("## Closed issues"));
-    expect(full).toMatch(new RegExp(`## Closed issues\\n\\n### ${b.id} · Spike webhooks\\n\\nDone · No priority · closed 2026-12-08`));
-
-    const capped = await buildProjectContext(ws, "stripe", { full: true, limit: 1 });
-    expect(capped).toContain(`### ${a.id}`);
-    expect(capped).not.toContain(`### ${d.id}`);
-    expect(capped).toContain("…and 2 more issues not shown");
-  });
-
-  it("puts workstream and project background in the agent context", async () => {
-    const { ws } = await planned();
-    const i = await ws.create({ title: "Write plan", project: "stripe", cycle: "this", due: "fri", links: ["https://jira/PAY-1"] }, "mukul");
-    const md = await buildContext(ws, i.id);
-    expect(md).toContain("**Workstream:** Payments");
-    expect(md).toContain("**Project — Stripe v3:** Migrate billing.");
-    expect(md).toContain("this week");
-    expect(md).toContain("https://jira/PAY-1");
   });
 });

@@ -1,5 +1,5 @@
 /**
- * Dates for personal planning. Cycles are ISO weeks (`2026-W50`, Monday to
+ * Dates for personal planning. Weeks are ISO weeks (`2026-W50`, Monday to
  * Sunday). Due dates are local calendar days (`YYYY-MM-DD`).
  */
 
@@ -22,7 +22,7 @@ function addDays(d: Date, n: number): Date {
 }
 
 /** ISO week id for a date, e.g. `2026-W50`. */
-export function cycleOf(d: Date): string {
+export function weekOf(d: Date): string {
   const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
   const day = t.getUTCDay() || 7;
   t.setUTCDate(t.getUTCDate() + 4 - day); // Thursday decides the ISO year
@@ -32,42 +32,42 @@ export function cycleOf(d: Date): string {
 }
 
 /** Monday of an ISO week. */
-export function cycleStart(cycle: string): Date {
-  const m = cycle.match(/^(\d{4})-W(\d{2})$/);
-  if (!m) throw new Error(`Bad cycle "${cycle}" (expected e.g. 2026-W50)`);
+export function weekStart(week: string): Date {
+  const m = week.match(/^(\d{4})-W(\d{2})$/);
+  if (!m) throw new Error(`Bad week "${week}" (expected e.g. 2026-W50)`);
   const year = Number(m[1]);
-  const week = Number(m[2]);
+  const n = Number(m[2]);
   const jan4 = new Date(year, 0, 4);
   const mondayW1 = addDays(jan4, -((jan4.getDay() || 7) - 1));
-  return addDays(mondayW1, (week - 1) * 7);
+  return addDays(mondayW1, (n - 1) * 7);
 }
 
-export function cycleEnd(cycle: string): Date {
-  return addDays(cycleStart(cycle), 6);
+export function weekEnd(week: string): Date {
+  return addDays(weekStart(week), 6);
 }
 
-export function shiftCycle(cycle: string, weeks: number): string {
-  return cycleOf(addDays(cycleStart(cycle), weeks * 7));
+export function shiftWeek(week: string, weeks: number): string {
+  return weekOf(addDays(weekStart(week), weeks * 7));
 }
 
 /** Resolve `current`, `this`, `next`, `last`, `+2`, or an explicit `2026-W50`. */
-export function resolveCycle(input: string, now: Date): string {
+export function resolveWeek(input: string, now: Date): string {
   const q = input.trim().toLowerCase();
-  const cur = cycleOf(now);
+  const cur = weekOf(now);
   if (["current", "this", "this-week", "now", "week"].includes(q)) return cur;
-  if (["next", "next-week"].includes(q)) return shiftCycle(cur, 1);
-  if (["last", "previous", "last-week"].includes(q)) return shiftCycle(cur, -1);
+  if (["next", "next-week"].includes(q)) return shiftWeek(cur, 1);
+  if (["last", "previous", "last-week"].includes(q)) return shiftWeek(cur, -1);
   const rel = q.match(/^([+-]\d+)w?$/);
-  if (rel) return shiftCycle(cur, Number(rel[1]));
+  if (rel) return shiftWeek(cur, Number(rel[1]));
   const m = input.trim().toUpperCase().match(/^(\d{4})-?W(\d{1,2})$/);
   if (m) return `${m[1]}-W${pad(Number(m[2]))}`;
-  throw new Error(`Unknown cycle "${input}". Use this, next, +2, or 2026-W50.`);
+  throw new Error(`Unknown week "${input}". Use this, next, +2, or 2026-W50.`);
 }
 
-/** "Dec 7 – 13" style label for a cycle. */
-export function cycleLabel(cycle: string): string {
-  const a = cycleStart(cycle);
-  const b = cycleEnd(cycle);
+/** "Dec 7 – 13" style label for a week. */
+export function weekLabel(week: string): string {
+  const a = weekStart(week);
+  const b = weekEnd(week);
   const mo = (d: Date) => d.toLocaleDateString("en-US", { month: "short" });
   return a.getMonth() === b.getMonth()
     ? `${mo(a)} ${a.getDate()} – ${b.getDate()}`
@@ -94,7 +94,7 @@ export function parseDue(input: string, now: Date): string {
   if (wd && WEEKDAYS.includes(wd[2])) {
     const target = WEEKDAYS.indexOf(wd[2]);
     // "next fri" = Friday of next week; plain "fri" = the coming Friday.
-    if (wd[1]) return ymd(addDays(cycleStart(shiftCycle(cycleOf(today), 1)), (target + 6) % 7));
+    if (wd[1]) return ymd(addDays(weekStart(shiftWeek(weekOf(today), 1)), (target + 6) % 7));
     return ymd(addDays(today, (target - today.getDay() + 7) % 7 || 7));
   }
   const md = q.match(/^(\d{1,2})\/(\d{1,2})$/);
@@ -134,8 +134,8 @@ export function parseSince(input: string, now: Date): string {
   }
   if (q === "yesterday") return addDays(today, -1).toISOString();
   if (q === "today") return today.toISOString();
-  if (q === "week" || q === "this-week") return cycleStart(cycleOf(now)).toISOString();
-  if (q === "last-week") return cycleStart(shiftCycle(cycleOf(now), -1)).toISOString();
+  if (q === "week" || q === "this-week") return weekStart(weekOf(now)).toISOString();
+  if (q === "last-week") return weekStart(shiftWeek(weekOf(now), -1)).toISOString();
   const wd = WEEKDAYS.indexOf(q.slice(0, 3));
   if (wd >= 0) return addDays(today, -(((today.getDay() - wd + 7) % 7) || 7)).toISOString();
   if (/^\d{4}-\d{2}-\d{2}$/.test(q)) return fromYmd(q).toISOString();

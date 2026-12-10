@@ -1,15 +1,16 @@
-import { buildContext, buildProjectContext, buildWorkstreamContext, scopeIssues, type LinkResolver } from "../core/context";
-import { cycleEnd, cycleLabel, dueLabel, parseDue, resolveCycle, ymd } from "../core/dates";
-import { checklistProgress } from "../core/markdown";
-import { parseQuickAdd, resolveAssignee } from "../core/quickadd";
+import { buildIssueContext, buildProjectContext, projectIssues, type LinkResolver } from "../core/context";
+import { dueLabel, resolveWeek, weekEnd, weekLabel, ymd } from "../core/dates";
+import { parseLink } from "../core/links";
+import { summaryOf } from "../core/markdown";
+import { parseQuickAdd } from "../core/quickadd";
 import { buildReport } from "../core/report";
-import { slugify, SublinearError, type IssuePatch, type Workspace } from "../core/store";
-import { PRIORITY_LABELS, type Issue, type Priority } from "../core/types";
+import { SublinearError, type IssuePatch, type Workspace } from "../core/store";
+import { OPEN_TYPES, type Issue, type Project } from "../core/types";
 
 /**
- * One tool registry, two front-ends: the `sublinear` CLI and the
- * `sublinear-mcp` MCP server both dispatch into these handlers, so agents get
- * identical behaviour whichever interface they prefer.
+ * One tool registry, two front-ends: the `sublinear` CLI and the MCP server
+ * both dispatch into these handlers, so agents get identical behaviour
+ * whichever interface they use. Ten tools, each doing one obvious thing.
  */
 export interface ToolCtx {
   ws: Workspace;
@@ -37,14 +38,9 @@ const S = {
   strs: (description: string) => ({ type: "array", items: { type: "string" }, description }),
   num: (description: string) => ({ type: "number", description }),
   bool: (description: string) => ({ type: "boolean", description }),
-  priority: {
-    type: "integer",
-    minimum: 0,
-    maximum: 4,
-    description: "0 none, 1 urgent, 2 high, 3 medium, 4 low",
-  },
+  week: { type: "string", description: "Week: this, next, +2, or 2026-W50. '' takes it out of any week (back to the backlog)." },
   due: { type: "string", description: "Due date: YYYY-MM-DD or loose (today, tomorrow, fri, +3d, eow, 12/15). '' clears." },
-  cycle: { type: "string", description: "Week to plan it into: this, next, +2, or 2026-W50. '' clears." },
+  project: { type: "string", description: "Project slug or name" },
 };
 
 const obj = (properties: Record<string, unknown>, required: string[] = []): JsonSchema => ({
@@ -56,45 +52,34 @@ const obj = (properties: Record<string, unknown>, required: string[] = []): Json
 
 // ───────────────────────────── formatting ─────────────────────────────
 
-const PRI_GLYPH: Record<Priority, string> = { 0: "  ", 1: "!!", 2: "▲▲", 3: "▲ ", 4: "▽ " };
-
 export function issueLine(ws: Workspace, i: Issue): string {
-  const now = ws.now();
   const flags: string[] = [];
   if (ws.isLeaseActive(i)) flags.push(`⚡${i.claimedBy}`);
-  else if (i.assignee) flags.push(`@${i.assignee}`);
-  if (ws.isBlocked(i)) flags.push("⛔blocked");
-  if (i.due && !ws.isClosed(i)) flags.push(`📅${dueLabel(i.due, now)}`);
+  else if (i.agent) flags.push(`@${i.agent}`);
+  if (i.due && !ws.isClosed(i)) flags.push(`📅${dueLabel(i.due, ws.now())}`);
+  if (i.week && !ws.isClosed(i) && i.week !== ws.currentWeek()) flags.push(`week ${i.week}`);
   const p = ws.progress(i);
   if (p.total) flags.push(`${p.done}/${p.total}`);
-  const scope = i.project ?? ws.workstreamOf(i);
-  if (scope) flags.push(`+${scope}`);
+  if (i.project) flags.push(`+${i.project}`);
   if (i.labels.length) flags.push(i.labels.map((l) => `#${l}`).join(" "));
-  return `${i.id.padEnd(7)} ${PRI_GLYPH[i.priority]} ${`[${i.status}]`.padEnd(14)} ${i.title}${flags.length ? "  " + flags.join("  ") : ""}`;
+  return `${i.id.padEnd(7)} ${i.important ? "★" : " "} ${`[${i.status}]`.padEnd(13)} ${i.title}${flags.length ? "  " + flags.join("  ") : ""}`;
 }
 
-/** Compact JSON shape for agents (no huge activity logs unless asked). */
+/** Compact JSON shape for agents (full adds description, comments and activity). */
 export function issueJson(ws: Workspace, i: Issue, full = false) {
   const base = {
     id: i.id,
     title: i.title,
     status: i.status,
-    statusType: ws.statusType(i.status),
-    priority: i.priority,
-    priorityLabel: PRIORITY_LABELS[i.priority],
-    assignee: i.assignee ?? null,
-    labels: i.labels,
-    workstream: ws.workstreamOf(i) ?? null,
+    important: i.important,
     project: i.project ?? null,
-    cycle: i.cycle ?? null,
+    week: i.week ?? null,
+    backlog: ws.isBacklog(i),
     due: i.due ?? null,
-    parent: i.parent ?? null,
-    blockedBy: i.blockedBy,
-    blocked: ws.isBlocked(i),
-    claimedBy: ws.isLeaseActive(i) ? i.claimedBy : null,
-    leaseUntil: ws.isLeaseActive(i) ? i.leaseUntil : null,
+    labels: i.labels,
+    agent: i.agent ?? null,
+    workingNow: ws.isLeaseActive(i) ? i.claimedBy : null,
     links: i.links,
-    estimate: i.estimate ?? null,
     progress: ws.progress(i),
     updated: i.updated,
   };
@@ -102,8 +87,6 @@ export function issueJson(ws: Workspace, i: Issue, full = false) {
   return {
     ...base,
     description: i.description,
-    checklist: checklistProgress(i.description),
-    children: ws.children(i).map((c) => ({ id: c.id, title: c.title, status: c.status })),
     comments: i.comments,
     activity: i.activity,
     created: i.created,
@@ -113,43 +96,43 @@ export function issueJson(ws: Workspace, i: Issue, full = false) {
   };
 }
 
-function showText(ws: Workspace, i: Issue): string {
-  const lines = [issueLine(ws, i), ""];
-  if (i.description) lines.push(i.description, "");
-  const kids = ws.children(i);
-  if (kids.length) lines.push("Sub-issues:", ...kids.map((k) => "  " + issueLine(ws, k)), "");
-  if (i.comments.length) {
-    lines.push(`Comments (${i.comments.length}):`);
-    for (const c of i.comments.slice(-5)) lines.push(`  ${c.author} · ${c.at}`, ...c.body.split("\n").map((l) => "    " + l));
-    lines.push("");
-  }
-  if (i.cycle) lines.push(`cycle: ${i.cycle} (${cycleLabel(i.cycle)})`);
-  for (const l of i.links) lines.push(`link: ${l}`);
-  lines.push(`file: ${i.path}`);
-  return lines.join("\n");
+/** Projects as an indented tree with open/done counts. */
+export function projectTree(ws: Workspace, opts: { all?: boolean } = {}): { text: string; data: unknown[] } {
+  const lines: string[] = [];
+  const data: unknown[] = [];
+  const walk = (parent: string | undefined, depth: number) => {
+    for (const p of ws.children(parent)) {
+      if (!opts.all && p.status === "done") continue;
+      const c = ws.counts(p.slug);
+      const meta = [p.status !== "active" ? p.status : "", p.target ? `target ${p.target}` : ""].filter(Boolean).join(", ");
+      lines.push(`${"  ".repeat(depth)}${p.slug.padEnd(Math.max(4, 20 - depth * 2))} ${p.name}${meta ? `  [${meta}]` : ""}  open ${c.open} · done ${c.done}`);
+      data.push({ slug: p.slug, name: p.name, status: p.status, parent: p.parent ?? null, target: p.target ?? null, summary: summaryOf(p.notes), links: p.links, ...c });
+      walk(p.slug, depth + 1);
+    }
+  };
+  walk(undefined, 0);
+  return { text: lines.join("\n") || "No projects yet.", data };
 }
 
-const ok = (ws: Workspace, i: Issue, verb: string): ToolResult => ({
-  text: `${verb} ${issueLine(ws, i)}`,
-  data: issueJson(ws, i),
-});
+const ok = (ws: Workspace, i: Issue, verb: string): ToolResult => ({ text: `${verb} ${issueLine(ws, i)}`, data: issueJson(ws, i) });
 
-const OPEN = ["backlog", "unstarted", "started", "review"] as const;
+const lines = (ws: Workspace, title: string, items: Issue[]) => [
+  "",
+  `${title} (${items.length}):`,
+  ...(items.length ? items.map((i) => "  " + issueLine(ws, i)) : ["  none"]),
+];
 
-/** Patch fields shared by create/update/plan: '' clears, loose dates are parsed. */
-function planFields(ws: Workspace, a: Record<string, any>): Pick<IssuePatch, "cycle" | "due"> {
-  const out: Pick<IssuePatch, "cycle" | "due"> = {};
-  if (a.cycle !== undefined) out.cycle = a.cycle === "" ? undefined : resolveCycle(a.cycle, ws.now());
-  if (a.due !== undefined) out.due = a.due === "" ? undefined : parseDue(a.due, ws.now());
-  return out;
-}
-
-const FULL = S.bool("Include every issue (closed too) with description, checklist, dependencies and recent comments");
-const LIMIT = S.num("Full mode: max issues to include (default 50). Open issues come first.");
-
-/** Issues covered by a project/workstream briefing, as JSON (full detail in full mode). */
-function scopeJson(ws: Workspace, filter: { project?: string; workstream?: string }, a: Record<string, any>) {
-  return scopeIssues(ws, filter, { full: a.full, limit: a.limit }).issues.map((i) => issueJson(ws, i, !!a.full));
+/** The week view: planned, carried over, due but unplanned, done. */
+export function weekPlan(ws: Workspace, input = "this") {
+  const week = resolveWeek(input, ws.now());
+  const all = ws.all();
+  const open = (i: Issue) => !ws.isClosed(i);
+  const planned = ws.sort(all.filter((i) => i.week === week && open(i)));
+  const carried = week === ws.currentWeek() ? ws.sort(all.filter((i) => i.week && i.week < week && open(i))) : [];
+  const end = ymd(weekEnd(week));
+  const dueUnplanned = ws.sort(all.filter((i) => open(i) && i.due && i.due <= end && i.week !== week && !carried.includes(i)));
+  const done = all.filter((i) => i.week === week && ws.statusType(i.status) === "done");
+  return { week, planned, carried, dueUnplanned, done };
 }
 
 // ───────────────────────────── tools ─────────────────────────────
@@ -158,40 +141,47 @@ export const TOOLS: ToolDef[] = [
   {
     name: "sublinear_status",
     description:
-      "Overview of the user's work: counts per status, this week's plan, what's due or overdue, live agent claims, and unanswered comments. Call this first to orient yourself.",
-    inputSchema: obj({}),
-    async run({ ws, actor }) {
-      const stats = ws.stats();
-      const now = ws.now();
-      const cur = ws.currentCycle();
-      const week = ws.query({ cycle: cur, statusType: [...OPEN] });
-      const soon = parseDue("+3d", now);
-      const due = ws.query({ statusType: [...OPEN], dueBefore: soon }).sort((a, b) => a.due!.localeCompare(b.due!));
-      const live = ws.all().filter((i) => ws.isLeaseActive(i));
+      "Start here. The user's week (planned, carried over, due but not planned, done), what's overdue, what's waiting for them to review, comments waiting for you, which agents are working right now, and the list of projects with their slugs. Pass week to look at another week.",
+    inputSchema: obj({ week: S.str("this (default), next, last, +2, or 2026-W50") }),
+    async run({ ws, actor }, a) {
+      const w = weekPlan(ws, a.week || "this");
+      const today = ymd(ws.now());
+      const overdue = ws.sort(ws.all().filter((i) => !ws.isClosed(i) && i.due && i.due < today && !w.planned.includes(i)));
+      const review = ws.query({ statusType: ["review"] });
       const inbox = ws.inbox(actor);
-      const section = (title: string, items: Issue[]) => [
-        "",
-        `${title} (${items.length}):`,
-        ...(items.length ? items.map((i) => "  " + issueLine(ws, i)) : ["  none"]),
-      ];
+      const live = ws.all().filter((i) => ws.isLeaseActive(i));
+      const tree = projectTree(ws);
+      const backlog = ws.query({ backlog: true }).length;
       const text = [
-        `Sublinear ${ws.config.key} · you are ${actor} · week ${cur} (${cycleLabel(cur)})`,
-        `Backlog ${stats.backlog} · Todo ${stats.unstarted} · In progress ${stats.started} · In review ${stats.review} · Done ${stats.completed}`,
-        ...section("This week", week),
-        ...section("Due within 3 days / overdue", due),
-        ...section("Live agent claims", live),
-        ...(inbox.length ? section("Inbox — comments awaiting you", inbox) : []),
+        `Sublinear · you are ${actor} · week ${w.week} (${weekLabel(w.week)})${w.week === ws.currentWeek() ? "" : " — not the current week"}`,
+        ...lines(ws, "Planned", w.planned),
+        ...(w.carried.length ? lines(ws, "Carried over from earlier weeks", w.carried) : []),
+        ...(w.dueUnplanned.length ? lines(ws, "Due by end of week, not planned", w.dueUnplanned) : []),
+        ...(overdue.length ? lines(ws, "Overdue", overdue) : []),
+        `\nDone this week: ${w.done.length} · Backlog: ${backlog}`,
+        ...(review.length ? lines(ws, "Waiting for the user's review", review) : []),
+        ...(inbox.length ? lines(ws, "Comments waiting for you", inbox) : []),
+        ...(live.length ? lines(ws, "Agents working now", live) : []),
+        "",
+        "Projects:",
+        tree.text.replace(/^/gm, "  "),
       ].join("\n");
+      const j = (xs: Issue[]) => xs.map((i) => issueJson(ws, i));
       return {
         text,
         data: {
           actor,
-          cycle: cur,
-          stats,
-          thisWeek: week.map((i) => issueJson(ws, i)),
-          dueSoon: due.map((i) => issueJson(ws, i)),
-          liveClaims: live.map((i) => issueJson(ws, i)),
-          inbox: inbox.map((i) => issueJson(ws, i)),
+          week: w.week,
+          planned: j(w.planned),
+          carriedOver: j(w.carried),
+          dueUnplanned: j(w.dueUnplanned),
+          overdue: j(overdue),
+          doneThisWeek: j(w.done),
+          backlog,
+          review: j(review),
+          inbox: j(inbox),
+          workingNow: j(live),
+          projects: tree.data,
         },
       };
     },
@@ -199,211 +189,96 @@ export const TOOLS: ToolDef[] = [
   {
     name: "sublinear_list",
     description:
-      "List issues, sorted by status then priority. Defaults to open issues. Filter by status, assignee ('me' = you, 'none' = unassigned), label, workstream, project, cycle (this/next/2026-W50), due date, or text.",
+      "Find issues. Open issues by default, sorted by status, importance and due date. Filter by project (includes sub-projects), week, backlog (no week yet), due date, status, label, delegated agent, importance, or text.",
     inputSchema: obj({
-      status: S.strs("Status names or types, e.g. ['todo','in progress']"),
-      assignee: S.str("Assignee handle, 'me', or 'none'"),
-      label: S.strs("Must have all of these labels"),
-      workstream: S.str("Workstream slug"),
-      project: S.str("Project slug"),
-      cycle: S.str("this, next, last, or 2026-W50"),
+      project: S.project,
+      week: S.str("this, next, last, or 2026-W50"),
+      backlog: S.bool("Only issues not planned into any week"),
       due_before: S.str("Only issues due on/before this date (loose dates ok)"),
-      parent: S.str("Only sub-issues of this issue"),
-      text: S.str("Full-text search over id, title, description"),
+      status: S.strs("todo, in progress, in review, done, canceled"),
+      label: S.strs("Must have all of these labels"),
+      agent: S.str("Delegated to this agent (e.g. claude), or 'none'"),
+      important: S.bool("Only important issues"),
+      text: S.str("Search id, title and description"),
       all: S.bool("Include Done and Canceled"),
       limit: S.num("Max results (default 50)"),
     }),
-    async run({ ws, actor }, a) {
+    async run({ ws }, a) {
       const res = ws.query({
         status: a.status?.length ? a.status : undefined,
-        statusType: a.status?.length || a.all ? undefined : [...OPEN],
-        assignee: a.assignee ? [a.assignee === "me" ? actor : resolveAssignee(a.assignee, ws.config)] : undefined,
+        statusType: a.status?.length || a.all ? undefined : [...OPEN_TYPES],
+        project: a.project,
+        week: a.week || undefined,
+        backlog: a.backlog || undefined,
+        dueBefore: a.due_before || undefined,
         label: a.label?.length ? a.label : undefined,
-        workstream: a.workstream ? ws.resolveWorkstream(a.workstream) : undefined,
-        project: a.project ? ws.resolveProject(a.project) : undefined,
-        cycle: a.cycle,
-        dueBefore: a.due_before ? parseDue(a.due_before, ws.now()) : undefined,
-        parent: a.parent,
-        text: a.text,
+        agent: a.agent || undefined,
+        important: a.important || undefined,
+        text: a.text || undefined,
       });
       const lim = res.slice(0, a.limit ?? 50);
       return {
-        text: lim.length
-          ? lim.map((i) => issueLine(ws, i)).join("\n") + (res.length > lim.length ? `\n… ${res.length - lim.length} more` : "")
-          : "No issues match.",
+        text: lim.length ? lim.map((i) => issueLine(ws, i)).join("\n") + (res.length > lim.length ? `\n… ${res.length - lim.length} more` : "") : "No issues match.",
         data: lim.map((i) => issueJson(ws, i)),
       };
     },
   },
   {
-    name: "sublinear_show",
-    description: "Show one issue: fields, description, sub-issues, recent comments, links.",
-    inputSchema: obj({ id: S.id }, ["id"]),
-    async run({ ws }, a) {
-      const i = ws.require(a.id);
-      return { text: showText(ws, i), data: issueJson(ws, i, true) };
-    },
-  },
-  {
-    name: "sublinear_context",
+    name: "sublinear_get",
     description:
-      "Full briefing for an issue, as markdown: description, acceptance criteria, workstream/project background, parent, sub-issues, dependencies, the contents of linked [[notes]] from the vault, all comments, recent activity, and the working agreement. Read this before working on an issue.",
-    inputSchema: obj({ id: S.id }, ["id"]),
+      "Read one issue or one project in full, as markdown. For an issue (id): description, checklist, its project's notes and links, linked [[notes]] from the vault, comments, activity, and how to report back. Read it before working on an issue. For a project: its notes, links (Google Docs, Sheets, tickets), sub-projects and open issues; full: true adds every issue (closed too) with descriptions and recent comments.",
+    inputSchema: obj({
+      id: S.id,
+      project: S.project,
+      full: S.bool("Project only: include every issue with description, checklist and recent comments"),
+      limit: S.num("Project full mode: max issues (default 50, open first)"),
+    }),
     async run({ ws, resolve }, a) {
-      const md = await buildContext(ws, a.id, { resolve });
-      return { text: md, data: { id: ws.normaliseId(a.id), markdown: md } };
-    },
-  },
-  {
-    name: "sublinear_week",
-    description:
-      "The weekly plan: issues planned for a cycle (default this week), what carried over from earlier weeks unfinished, what's due this week without being planned, and what got done. Use it to plan or review a week.",
-    inputSchema: obj({ cycle: S.cycle }),
-    async run({ ws }, a) {
-      const now = ws.now();
-      const cycle = resolveCycle(a.cycle || "this", now);
-      const all = ws.all();
-      const planned = ws.sort(all.filter((i) => i.cycle === cycle && !ws.isClosed(i)));
-      const carried = ws.sort(all.filter((i) => i.cycle && i.cycle < cycle && !ws.isClosed(i)));
-      const weekEnd = ymd(cycleEnd(cycle));
-      const dueUnplanned = ws.sort(all.filter((i) => !ws.isClosed(i) && i.due && i.due <= weekEnd && i.cycle !== cycle && !carried.includes(i)));
-      const done = ws.sort(all.filter((i) => i.cycle === cycle && ws.statusType(i.status) === "completed"));
-      const block = (title: string, items: Issue[]) => ["", `${title} (${items.length}):`, ...(items.length ? items.map((i) => "  " + issueLine(ws, i)) : ["  none"])];
-      return {
-        text: [
-          `Week ${cycle} · ${cycleLabel(cycle)}${cycle === ws.currentCycle() ? " (this week)" : ""}`,
-          ...block("Planned", planned),
-          ...block("Carried over from earlier weeks", carried),
-          ...block("Due by end of week but not planned", dueUnplanned),
-          ...block("Done", done),
-        ].join("\n"),
-        data: {
-          cycle,
-          planned: planned.map((i) => issueJson(ws, i)),
-          carriedOver: carried.map((i) => issueJson(ws, i)),
-          dueUnplanned: dueUnplanned.map((i) => issueJson(ws, i)),
-          done: done.map((i) => issueJson(ws, i)),
-        },
-      };
-    },
-  },
-  {
-    name: "sublinear_plan",
-    description:
-      "Plan issues: put them into a week (cycle) and/or set due dates, in one call. Use when the user asks to plan their week, push something to next week, or set deadlines.",
-    inputSchema: obj(
-      {
-        ids: S.strs("Issue ids"),
-        cycle: S.cycle,
-        due: S.due,
-      },
-      ["ids"],
-    ),
-    async run({ ws, actor }, a) {
-      if (a.cycle === undefined && a.due === undefined) throw new SublinearError("Pass cycle and/or due");
-      const patch = planFields(ws, a);
-      const out: Issue[] = [];
-      for (const id of a.ids as string[]) out.push(await ws.update(id, { ...patch }, actor));
-      return { text: out.map((i) => `Planned ${issueLine(ws, i)}`).join("\n"), data: out.map((i) => issueJson(ws, i)) };
-    },
-  },
-  {
-    name: "sublinear_report",
-    description:
-      "Write a status update from the tracker: style 'standup' (done / doing / next / blocked, default since yesterday) or 'weekly' (grouped by workstream and project, default since 7 days ago). Returns markdown ready to paste into Slack or save as a note.",
-    inputSchema: obj({
-      style: { type: "string", enum: ["standup", "weekly"], description: "Default weekly" },
-      since: S.str("yesterday, 7d, 2w, monday, last-week, or 2026-12-01"),
-      workstream: S.str("Limit to one workstream"),
-    }),
-    async run({ ws }, a) {
-      const style = a.style === "standup" ? "standup" : "weekly";
-      const { markdown, data } = buildReport(ws, {
-        style,
-        since: a.since ?? (style === "standup" ? "yesterday" : "7d"),
-        workstream: a.workstream ? ws.resolveWorkstream(a.workstream) : undefined,
-      });
-      return {
-        text: markdown,
-        data: {
-          markdown,
-          completed: data.completed.map((i) => i.id),
-          inProgress: data.inProgress.map((i) => i.id),
-          next: data.next.map((i) => i.id),
-          blocked: data.blocked.map((i) => i.id),
-          overdue: data.overdue.map((i) => i.id),
-        },
-      };
-    },
-  },
-  {
-    name: "sublinear_next",
-    description:
-      "Pick the next issue for an agent to work on: highest-priority, unblocked, unclaimed Todo issue that is assigned to you or unassigned (issues planned for this week first). Pass claim=true to atomically claim it.",
-    inputSchema: obj({
-      claim: S.bool("Claim it immediately (moves to In Progress)"),
-      workstream: S.str("Restrict to a workstream"),
-      project: S.str("Restrict to a project"),
-      label: S.strs("Restrict to issues with these labels"),
-      include_backlog: S.bool("Also consider Backlog issues"),
-    }),
-    async run({ ws, actor }, a) {
-      const i = ws.next(actor, {
-        project: a.project ? ws.resolveProject(a.project) : undefined,
-        workstream: a.workstream ? ws.resolveWorkstream(a.workstream) : undefined,
-        includeBacklog: a.include_backlog,
-        label: a.label,
-      });
-      if (!i) return { text: "Nothing to pick up. 🎉", data: null };
-      if (a.claim) {
-        const c = await ws.claim(i.id, actor);
-        return { text: `Claimed ${issueLine(ws, c)}\nNext: sublinear context ${c.id}`, data: issueJson(ws, c) };
+      if (!!a.id === !!a.project) throw new SublinearError("Pass an issue id or a project, not both");
+      if (a.id) {
+        const i = ws.require(a.id);
+        const md = await buildIssueContext(ws, i.id, { resolve });
+        return { text: md, data: { ...issueJson(ws, i, true), markdown: md } };
       }
-      return { text: issueLine(ws, i), data: issueJson(ws, i) };
+      const slug = ws.resolveProject(a.project);
+      const md = await buildProjectContext(ws, slug, { resolve, full: a.full, limit: a.limit });
+      const issues = projectIssues(ws, slug, { full: a.full, limit: a.limit }).issues.map((i) => issueJson(ws, i, !!a.full));
+      return { text: md, data: { ...projectJson(ws, ws.project(slug)!), issues, markdown: md } };
     },
   },
   {
     name: "sublinear_create",
     description:
-      "Create an issue. Put it in the right workstream/project (see sublinear_projects). Description is markdown; use '- [ ] …' lines for acceptance criteria and [[Note]] links for context. Use parent to make it a sub-issue.",
+      "Capture an issue. File it under the right project (see sublinear_status for slugs), with a due date or week when one is mentioned. Description is markdown: '- [ ] …' lines become a checklist, [[Note]] links give agents context. Quick-add tokens in the title also work: +project due:fri week:this #label ! (important) @claude (delegate).",
     inputSchema: obj(
       {
-        title: S.str("Short imperative title. Quick-add tokens are parsed: p1 #label @claude +project due:fri cycle:this ^SL-3 !SL-9 ~3"),
+        title: S.str("Short imperative title, optionally with quick-add tokens"),
         description: S.str("Markdown body"),
-        status: S.str("Defaults to Todo"),
-        priority: S.priority,
-        assignee: S.str("Handle, 'me', or agent id (e.g. claude → agent:claude)"),
-        labels: S.strs("Labels"),
-        workstream: S.str("Workstream slug"),
-        project: S.str("Project slug (a workstream slug also works)"),
-        cycle: S.cycle,
+        project: S.project,
+        week: S.week,
         due: S.due,
-        links: S.strs("Related URLs (ticket, PR, doc, thread)"),
-        parent: S.str("Parent issue id"),
-        blocked_by: S.strs("Issue ids that must finish first"),
-        estimate: S.num("Points"),
+        important: S.bool("Mark as important"),
+        labels: S.strs("Labels"),
+        links: S.strs("URLs: ticket, PR, doc, thread"),
+        agent: S.str("Delegate to an agent, e.g. claude"),
+        status: S.str("Defaults to Todo"),
       },
       ["title"],
     ),
     async run({ ws, actor }, a) {
-      const quick = parseQuickAdd(a.title, ws.config);
-      const assignee = a.assignee === "me" ? actor : a.assignee ? resolveAssignee(a.assignee, ws.config) : quick.assignee;
+      const q = parseQuickAdd(a.title);
       const i = await ws.create(
         {
-          ...quick,
+          title: q.title,
           description: a.description,
-          status: a.status ?? quick.status,
-          priority: a.priority ?? quick.priority,
-          assignee,
-          labels: [...(quick.labels ?? []), ...(a.labels ?? [])],
-          workstream: a.workstream,
-          project: a.project ?? quick.project,
-          cycle: a.cycle ?? quick.cycle,
-          due: a.due ?? quick.due,
+          project: a.project ?? q.project,
+          week: a.week ?? q.week,
+          due: a.due ?? q.due,
+          important: a.important ?? q.important,
+          labels: [...(q.labels ?? []), ...(a.labels ?? [])],
           links: a.links,
-          parent: a.parent ?? quick.parent,
-          blockedBy: [...(quick.blockedBy ?? []), ...(a.blocked_by ?? [])],
-          estimate: a.estimate ?? quick.estimate,
+          agent: a.agent ?? q.agent,
+          status: a.status,
         },
         actor,
       );
@@ -413,270 +288,164 @@ export const TOOLS: ToolDef[] = [
   {
     name: "sublinear_update",
     description:
-      "Update fields of an issue. Only the fields you pass change; '' clears a field. Use add_labels/remove_labels and add_links for incremental edits, append_description to add notes without rewriting.",
+      "Change one or more issues in one call. Only fields you pass change; '' clears. Plan with week/due (e.g. push several to next week), move with project, finish or reopen with status, tick checklist items with check, add notes to the description with append. To ask or answer something, use sublinear_comment instead.",
     inputSchema: obj(
       {
-        id: S.id,
-        title: S.str("New title"),
-        status: S.str("Status name or type (todo, in progress, review, done, canceled, backlog)"),
-        priority: S.priority,
-        assignee: S.str("Handle, 'me', or '' to unassign"),
+        ids: S.strs("Issue ids"),
+        title: S.str("New title (single issue)"),
+        status: S.str("todo, in progress, in review, done, canceled"),
+        important: S.bool("Mark or unmark important"),
+        project: S.str("Project slug ('' to clear)"),
+        week: S.week,
+        due: S.due,
         labels: S.strs("Replace all labels"),
         add_labels: S.strs("Labels to add"),
         remove_labels: S.strs("Labels to remove"),
-        workstream: S.str("Workstream slug ('' to clear)"),
-        project: S.str("Project slug ('' to clear)"),
-        cycle: S.cycle,
-        due: S.due,
-        links: S.strs("Replace links"),
-        add_links: S.strs("URLs to add"),
-        parent: S.str("Parent id ('' to clear)"),
-        blocked_by: S.strs("Replace blockers"),
-        estimate: S.num("Points"),
-        description: S.str("Replace description"),
-        append_description: S.str("Append markdown to the description"),
+        add_links: S.strs("URLs to attach"),
+        remove_links: S.strs("URLs to remove"),
+        agent: S.str("Delegate to an agent, or '' to take it back"),
+        description: S.str("Replace the description"),
+        append: S.str("Append markdown to the description"),
+        check: S.str("Tick a checklist item: 1-based index or text to match"),
+        uncheck: S.str("Untick a checklist item"),
       },
-      ["id"],
+      ["ids"],
     ),
     async run({ ws, actor }, a) {
-      const cur = ws.require(a.id);
-      const patch: IssuePatch = { ...planFields(ws, a) };
-      for (const k of ["title", "status", "priority", "project", "workstream", "parent", "estimate", "description"] as const)
-        if (a[k] !== undefined) (patch as Record<string, unknown>)[k] = a[k] === "" ? undefined : a[k];
-      if (a.assignee !== undefined)
-        patch.assignee = a.assignee === "me" ? actor : a.assignee ? resolveAssignee(a.assignee, ws.config) : "";
-      if (a.blocked_by) patch.blockedBy = a.blocked_by;
-      if (a.labels || a.add_labels || a.remove_labels) {
-        let labels: string[] = a.labels ?? [...cur.labels];
-        for (const l of a.add_labels ?? []) if (!labels.includes(l)) labels.push(l);
-        labels = labels.filter((l) => !(a.remove_labels ?? []).includes(l));
-        patch.labels = labels;
+      const ids: string[] = Array.isArray(a.ids) ? a.ids : [a.ids];
+      if (!ids.length) throw new SublinearError("Pass at least one issue id");
+      if (a.title !== undefined && ids.length > 1) throw new SublinearError("Rename one issue at a time");
+      const out: Issue[] = [];
+      for (const id of ids) {
+        const cur = ws.require(id);
+        const patch: IssuePatch = {};
+        for (const k of ["title", "status", "project", "week", "due", "agent", "description"] as const)
+          if (a[k] !== undefined) (patch as Record<string, unknown>)[k] = a[k] === "" ? undefined : a[k];
+        if (a.important !== undefined) patch.important = !!a.important;
+        if (a.labels || a.add_labels || a.remove_labels) {
+          const remove = new Set(a.remove_labels ?? []);
+          patch.labels = [...new Set([...(a.labels ?? cur.labels), ...(a.add_labels ?? [])])].filter((l) => !remove.has(l));
+        }
+        if (a.add_links || a.remove_links) {
+          const remove = new Set((a.remove_links ?? []).map((l: string) => parseLink(l).url));
+          patch.links = [...new Set([...cur.links, ...(a.add_links ?? [])])].filter((l) => !remove.has(parseLink(l).url));
+        }
+        if (a.append) patch.description = `${patch.description ?? cur.description}\n\n${a.append}`.trim();
+        let i = await ws.update(id, patch, actor);
+        if (a.check) i = await ws.check(id, a.check, actor, true);
+        if (a.uncheck) i = await ws.check(id, a.uncheck, actor, false);
+        out.push(i);
       }
-      if (a.links || a.add_links) patch.links = [...new Set([...(a.links ?? cur.links), ...(a.add_links ?? [])])];
-      if (a.append_description) patch.description = `${patch.description ?? cur.description}\n\n${a.append_description}`.trim();
-      const i = await ws.update(a.id, patch, actor);
-      return ok(ws, i, "Updated");
+      return { text: out.map((i) => `Updated ${issueLine(ws, i)}`).join("\n"), data: out.length === 1 ? issueJson(ws, out[0]) : out.map((i) => issueJson(ws, i)) };
     },
   },
   {
     name: "sublinear_comment",
     description:
-      "Comment on an issue. Use this to ask the user a question (then stop and wait), to answer feedback, or to record a decision. Markdown supported.",
+      "Comment on an issue: progress notes, a question for the user (then stop and wait), an answer to feedback, or a decision. Markdown supported. The user sees it live in Obsidian.",
     inputSchema: obj({ id: S.id, body: S.str("Markdown comment") }, ["id", "body"]),
     async run({ ws, actor }, a) {
-      const i = await ws.comment(a.id, a.body, actor);
-      return ok(ws, i, "Commented on");
+      return ok(ws, await ws.comment(a.id, a.body, actor), "Commented on");
     },
   },
   {
-    name: "sublinear_note",
-    description: "Append a one-line progress note to the issue's activity log (e.g. 'drafted section 2 in [[Stripe RFC]]'). Shows live in Obsidian.",
-    inputSchema: obj({ id: S.id, text: S.str("One-line progress note") }, ["id", "text"]),
-    async run({ ws, actor }, a) {
-      const i = await ws.note(a.id, a.text, actor);
-      return ok(ws, i, "Noted on");
-    },
-  },
-  {
-    name: "sublinear_claim",
+    name: "sublinear_start",
     description:
-      "Claim an issue before an agent works on it. Sets an exclusive lease (default 30 min) so other agents skip it, assigns it to you if unassigned and moves it to In Progress. Fails if another agent holds a live lease or the issue is blocked.",
-    inputSchema: obj({ id: S.id, minutes: S.num("Lease length"), force: S.bool("Override another live claim / blockers") }, ["id"]),
+      "Start working on an issue yourself: moves it to In Progress and marks it as yours so other agents leave it alone (your claim lasts 30 minutes and renews every time you change the issue). Without an id, picks the next issue the user delegated to you. Then read it with sublinear_get.",
+    inputSchema: obj({ id: S.id, project: S.str("Without id: only pick from this project"), force: S.bool("Take over even if another agent is on it") }),
     async run({ ws, actor }, a) {
-      const i = await ws.claim(a.id, actor, { minutes: a.minutes, force: a.force });
-      return { text: `Claimed ${issueLine(ws, i)}\nlease until ${i.leaseUntil}`, data: issueJson(ws, i) };
-    },
-  },
-  {
-    name: "sublinear_heartbeat",
-    description: "Extend your claim lease on an issue you are still working on.",
-    inputSchema: obj({ id: S.id, minutes: S.num("New lease length from now") }, ["id"]),
-    async run({ ws, actor }, a) {
-      const i = await ws.heartbeat(a.id, actor, a.minutes);
-      return { text: `Lease on ${i.id} extended until ${i.leaseUntil}`, data: issueJson(ws, i) };
-    },
-  },
-  {
-    name: "sublinear_release",
-    description: "Release your claim without finishing (e.g. you're stuck). Optionally move it to another status like Todo.",
-    inputSchema: obj({ id: S.id, status: S.str("Status to move to") }, ["id"]),
-    async run({ ws, actor }, a) {
-      const i = await ws.release(a.id, actor, { status: a.status });
-      return ok(ws, i, "Released");
-    },
-  },
-  {
-    name: "sublinear_check",
-    description: "Tick an acceptance-criteria checkbox in the description, by 1-based index or by matching text.",
-    inputSchema: obj({ id: S.id, item: S.str("1-based index or text to match"), unchecked: S.bool("Untick instead") }, ["id", "item"]),
-    async run({ ws, actor }, a) {
-      const i = await ws.check(a.id, a.item, actor, !a.unchecked);
-      const p = checklistProgress(i.description);
-      return { text: `${i.id} checklist ${p.done}/${p.total}`, data: issueJson(ws, i) };
+      let id = a.id as string | undefined;
+      if (!id) {
+        const next = ws.next(actor, { project: a.project });
+        if (!next) return { text: `Nothing delegated to ${actor} right now.`, data: null };
+        id = next.id;
+      }
+      const i = await ws.start(id, actor, { force: a.force });
+      return { text: `Started ${issueLine(ws, i)}\nRead it: sublinear show ${i.id}`, data: issueJson(ws, i) };
     },
   },
   {
     name: "sublinear_done",
     description:
-      "Finish agent work on an issue: posts your summary as a comment, adds any links, releases your claim and moves it to In Review for the user. Pass complete=true when the user told you to close it directly (or it's the user themself finishing a task).",
+      "Hand finished work back: posts your summary as a comment, attaches links, and moves the issue to In Review for the user. Pass complete: true only when the user told you to close it (or the user is closing their own task).",
     inputSchema: obj(
       {
         id: S.id,
-        summary: S.str("What you did, where the output is ([[note]] or URL), anything to check"),
+        summary: S.str("What you did, where the output is ([[note]] or URL), anything to check. Required unless complete"),
         links: S.strs("URLs to attach (doc, PR, ticket)"),
         complete: S.bool("Move straight to Done instead of In Review"),
       },
-      ["id", "summary"],
+      ["id"],
     ),
     async run({ ws, actor }, a) {
-      await ws.comment(a.id, `**Work summary**\n\n${a.summary}`, actor);
-      const hasReview = ws.config.statuses.some((s) => s.type === "review");
-      const status = a.complete || !hasReview ? ws.firstStatusOfType("completed") : ws.firstStatusOfType("review");
-      await ws.release(a.id, actor);
-      const cur = ws.require(a.id);
-      const i = await ws.update(a.id, { status, ...(a.links?.length ? { links: [...new Set([...cur.links, ...a.links])] } : {}) }, actor);
-      return ok(ws, i, ws.statusType(status) === "completed" ? "Completed" : "Sent for review");
+      const i = await ws.finish(a.id, actor, { summary: a.summary, links: a.links, complete: a.complete });
+      return ok(ws, i, ws.statusType(i.status) === "done" ? "Completed" : "Sent for review");
     },
   },
   {
-    name: "sublinear_inbox",
+    name: "sublinear_report",
     description:
-      "Issues you're involved in where someone else has commented since you last acted — feedback and answers to your questions. Check this when resuming work.",
-    inputSchema: obj({}),
-    async run({ ws, actor }) {
-      const res = ws.inbox(actor);
+      "Write a status update from the tracker: 'standup' (done / doing / next / at risk, since yesterday by default) or 'weekly' (grouped by project, last 7 days by default). Returns markdown to polish and paste into Slack or save as a note.",
+    inputSchema: obj({
+      style: { type: "string", enum: ["standup", "weekly"], description: "Default weekly" },
+      since: S.str("yesterday, 7d, 2w, monday, last-week, or 2026-12-01"),
+      project: S.str("Limit to a project and its sub-projects"),
+    }),
+    async run({ ws }, a) {
+      const style = a.style === "standup" ? "standup" : "weekly";
+      const { markdown, data } = buildReport(ws, { style, since: a.since ?? (style === "standup" ? "yesterday" : "7d"), project: a.project });
+      const ids = (xs: Issue[]) => xs.map((i) => i.id);
       return {
-        text: res.length
-          ? res
-              .map((i) => {
-                const last = [...i.comments].reverse().find((c) => c.author !== actor)!;
-                return `${issueLine(ws, i)}\n    ↳ ${last.author}: ${last.body.split("\n")[0].slice(0, 160)}`;
-              })
-              .join("\n")
-          : "Inbox zero.",
-        data: res.map((i) => issueJson(ws, i, true)),
+        text: markdown,
+        data: { markdown, completed: ids(data.completed), inProgress: ids(data.inProgress), next: ids(data.next), overdue: ids(data.overdue) },
       };
-    },
-  },
-  {
-    name: "sublinear_projects",
-    description:
-      "The structure of the user's work: workstreams (ongoing areas) with their projects (finite efforts with target dates), each with open/done counts. Use the slugs when creating or filing issues.",
-    inputSchema: obj({ all: S.bool("Include paused/archived/completed") }),
-    async run({ ws }, a) {
-      const counts = (f: { workstream?: string; project?: string }) => {
-        const s = ws.stats(f);
-        return { open: s.backlog + s.unstarted + s.started + s.review, done: s.completed };
-      };
-      const show = (status: string) => a.all || ["active", "planned"].includes(status);
-      const tree = ws.allWorkstreams().filter((w) => show(w.status)).map((w) => ({
-        ...w,
-        ...counts({ workstream: w.slug }),
-        projects: ws.projectsIn(w.slug).filter((p) => show(p.status)).map((p) => ({ ...p, ...counts({ project: p.slug }) })),
-      }));
-      const loose = ws.allProjects().filter((p) => (!p.workstream || !ws.workstream(p.workstream)) && show(p.status)).map((p) => ({ ...p, ...counts({ project: p.slug }) }));
-      const lines: string[] = [];
-      for (const w of tree) {
-        lines.push(`${w.slug.padEnd(18)} ${w.name}  [workstream${w.status !== "active" ? `, ${w.status}` : ""}]  open ${w.open} · done ${w.done}`);
-        for (const p of w.projects)
-          lines.push(`  ${p.slug.padEnd(16)} ${p.name}  [${p.status}${p.target ? `, target ${p.target}` : ""}]  open ${p.open} · done ${p.done}`);
-      }
-      for (const p of loose) lines.push(`${p.slug.padEnd(18)} ${p.name}  [project, ${p.status}${p.target ? `, target ${p.target}` : ""}]  open ${p.open} · done ${p.done}`);
-      return { text: lines.length ? lines.join("\n") : "No workstreams or projects yet.", data: { workstreams: tree, projects: loose } };
-    },
-  },
-  {
-    name: "sublinear_add_project",
-    description:
-      "Create (or update) a workstream or a project. Workstreams are ongoing areas of responsibility (e.g. 'On-call', 'Payments platform'); projects are finite efforts with a target date, optionally inside a workstream.",
-    inputSchema: obj(
-      {
-        kind: { type: "string", enum: ["workstream", "project"] },
-        name: S.str("Display name"),
-        slug: S.str("Short id; derived from name if omitted"),
-        workstream: S.str("For projects: parent workstream slug"),
-        target: S.str("For projects: target date (loose dates ok)"),
-        status: S.str("workstream: active|paused|archived · project: planned|active|paused|completed|canceled"),
-        description: S.str("Markdown description: goals, context, links to notes"),
-      },
-      ["kind", "name"],
-    ),
-    async run({ ws }, a) {
-      const slug = a.slug || slugify(a.name, 40);
-      if (a.kind === "workstream") {
-        const prev = ws.workstream(slug);
-        const w = await ws.saveWorkstream({
-          slug,
-          name: a.name,
-          status: a.status ?? prev?.status ?? "active",
-          links: prev?.links ?? [],
-          description: a.description ?? prev?.description ?? "",
-          context: prev?.context ?? "",
-          path: prev?.path,
-        });
-        return { text: `Saved workstream ${w.slug} → ${w.path}`, data: w };
-      }
-      const prev = ws.project(slug);
-      const p = await ws.saveProject({
-        slug,
-        name: a.name,
-        status: a.status ?? prev?.status ?? "active",
-        workstream: a.workstream ? ws.resolveWorkstream(a.workstream) : prev?.workstream,
-        lead: prev?.lead,
-        target: a.target ? parseDue(a.target, ws.now()) : prev?.target,
-        links: prev?.links ?? [],
-        description: a.description ?? prev?.description ?? "",
-        context: prev?.context ?? "",
-        path: prev?.path,
-      });
-      return { text: `Saved project ${p.slug} → ${p.path}`, data: p };
     },
   },
   {
     name: "sublinear_project",
     description:
-      "Everything known about one project: description, its links (Google Docs, Sheets, tickets, threads), the free-form context notes the user keeps for it, linked [[notes]] from the vault, and its open issues (one line each). With full: true, every issue including closed ones, each with its description, checklist, dependencies and recent comments — the whole project in one call. Read this before planning or doing work in a project.",
-    inputSchema: obj({ project: S.str("Project slug or name"), full: FULL, limit: LIMIT }, ["project"]),
-    async run({ ws, resolve }, a) {
-      const slug = ws.resolveProject(a.project);
-      const md = await buildProjectContext(ws, slug, { resolve, full: a.full, limit: a.limit });
-      return { text: md, data: { ...ws.project(slug)!, issues: scopeJson(ws, { project: slug }, a), markdown: md } };
-    },
-  },
-  {
-    name: "sublinear_workstream",
-    description:
-      "Everything known about one workstream: description, its links (runbooks, dashboards, docs, channels), the free-form context notes the user keeps for it, linked [[notes]] from the vault, its projects and open issues (one line each). With full: true, every issue in the workstream and its projects, closed ones included, with descriptions, checklists, dependencies and recent comments. Read this before planning or doing work in a workstream.",
-    inputSchema: obj({ workstream: S.str("Workstream slug or name"), full: FULL, limit: LIMIT }, ["workstream"]),
-    async run({ ws, resolve }, a) {
-      const slug = ws.resolveWorkstream(a.workstream);
-      const md = await buildWorkstreamContext(ws, slug, { resolve, full: a.full, limit: a.limit });
-      return { text: md, data: { ...ws.workstream(slug)!, issues: scopeJson(ws, { workstream: slug }, a), markdown: md } };
-    },
-  },
-  {
-    name: "sublinear_add_context",
-    description:
-      "Add to the context space of a project or a workstream, where the user keeps anything related to it. Pass exactly one of project or workstream. Save a note (decisions, meeting takeaways, pasted snippets; markdown, [[Note]] links welcome) and/or attach a link (Google Doc, Sheet, Figma, ticket, runbook, Slack thread) with an optional title. Re-adding a link with a title renames it; remove_link drops one.",
-    inputSchema: obj({
-      project: S.str("Project slug or name"),
-      workstream: S.str("Workstream slug or name"),
-      note: S.str("Markdown to append, stamped with today's date and your name"),
-      link: S.str("URL to attach"),
-      title: S.str("Title for the link, e.g. 'Cutover plan'"),
-      remove_link: S.str("URL of a link to remove"),
-    }),
+      "Create a project, or change one. A project is anything the user works on: an ongoing area (On-call, Hiring) or a finite effort with a target date (Stripe v3 migration), optionally inside a parent project. Each project has free-form notes and links where the user keeps related context: save a decision or meeting takeaway with note, attach a Google Doc/Sheet/ticket with link (+ title). If project doesn't match an existing one, it's created with that name.",
+    inputSchema: obj(
+      {
+        project: S.str("Existing slug or name, or the name of a new project"),
+        name: S.str("Rename"),
+        parent: S.str("Parent project slug ('' for top level)"),
+        target: S.str("Target date (loose dates ok, '' clears)"),
+        status: S.str("active, paused or done"),
+        note: S.str("Markdown to append to the notes, stamped with today's date and your name"),
+        notes: S.str("Replace all the notes"),
+        link: S.str("URL to attach"),
+        title: S.str("Title for the link, e.g. 'Cutover plan'"),
+        remove_link: S.str("URL of a link to remove"),
+        slug: S.str("Slug for a new project (derived from the name if omitted)"),
+      },
+      ["project"],
+    ),
     async run({ ws, actor }, a) {
-      if (!!a.project === !!a.workstream) throw new SublinearError("Pass exactly one of project or workstream");
-      if (!a.note?.trim() && !a.link?.trim() && !a.remove_link?.trim())
-        throw new SublinearError("Nothing to add: pass note, link or remove_link");
-      const add = { note: a.note, link: a.link, title: a.title, removeLink: a.remove_link };
-      const saved = a.project ? await ws.addProjectContext(a.project, add, actor) : await ws.addWorkstreamContext(a.workstream, add, actor);
-      const did = [a.note?.trim() && "note", a.link?.trim() && "link", a.remove_link?.trim() && "removed link"].filter(Boolean).join(" + ");
-      return { text: `Saved ${did} to ${a.project ? "project" : "workstream"} ${saved.slug} → ${saved.path}`, data: saved };
+      const { project: p, created } = await ws.upsertProject(
+        a.project,
+        { name: a.name, slug: a.slug, parent: a.parent, target: a.target, status: a.status, note: a.note, notes: a.notes, link: a.link, title: a.title, removeLink: a.remove_link },
+        actor,
+      );
+      return { text: `${created ? "Created" : "Saved"} project ${p.slug} → ${p.path}`, data: projectJson(ws, p) };
     },
   },
 ];
+
+function projectJson(ws: Workspace, p: Project) {
+  return {
+    slug: p.slug,
+    name: p.name,
+    status: p.status,
+    parent: p.parent ?? null,
+    target: p.target ?? null,
+    links: p.links,
+    notes: p.notes,
+    subProjects: ws.children(p.slug).map((c) => c.slug),
+    ...ws.counts(p.slug),
+    path: p.path,
+  };
+}
 
 export const TOOL_MAP = new Map(TOOLS.map((t) => [t.name, t]));
 
@@ -686,8 +455,9 @@ export async function runTool(ctx: ToolCtx, name: string, args: Record<string, a
   try {
     return await tool.run(ctx, args ?? {});
   } catch (e) {
-    // Date/cycle parsing errors from core helpers surface as plain Errors.
+    // Date/week parsing errors from core helpers surface as plain Errors.
     if (e instanceof SublinearError) throw e;
     throw new SublinearError((e as Error).message);
   }
 }
+

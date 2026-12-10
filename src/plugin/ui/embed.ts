@@ -1,25 +1,27 @@
 import { MarkdownRenderChild, setIcon } from "obsidian";
-import type { IssueFilter, Priority, StatusType } from "../../core/types";
+import type { IssueFilter, StatusType } from "../../core/types";
 import type SublinearPlugin from "../main";
-import { avatar, labelChip, priorityIcon, statusIcon } from "./icons";
+import { avatar, labelChip, starIcon, statusIcon } from "./icons";
 
 /**
  * ```sublinear
- * status: todo, in progress
- * assignee: me
- * label: bug
- * workstream: platform        (or project: stripe-v3)
- * cycle: this                  (this, next, 2026-W50)
+ * project: platform            (includes sub-projects)
+ * week: this                   (this, next, 2026-W50)  or  backlog: true
  * due: +7d                     (due on/before: today, fri, +7d, 2026-12-31)
+ * status: todo, in progress    (or type: doing, review)
+ * label: bug
+ * agent: claude
+ * important: true
  * limit: 10
  * ```
- * Live issue lists inside any note — daily notes, weekly reviews, project briefs.
+ * Live issue lists inside any note: daily notes, weekly reviews, project briefs.
  */
-export function parseEmbedQuery(src: string, me: string): { filter: IssueFilter; limit: number; title?: string } {
+export function parseEmbedQuery(src: string): { filter: IssueFilter; limit: number; title?: string } {
   const filter: IssueFilter = {};
   let limit = 25;
   let title: string | undefined;
   const list = (v: string) => v.split(",").map((s) => s.trim()).filter(Boolean);
+  const yes = (v: string) => /^(true|yes|1|)$/i.test(v.trim());
   for (const line of src.split("\n")) {
     const m = line.match(/^\s*([\w-]+)\s*:\s*(.*)$/);
     if (!m) continue;
@@ -31,32 +33,29 @@ export function parseEmbedQuery(src: string, me: string): { filter: IssueFilter;
       case "type":
         filter.statusType = list(v) as StatusType[];
         break;
-      case "assignee":
-        filter.assignee = list(v).map((a) => (a === "me" ? me : a));
-        break;
       case "label":
       case "labels":
         filter.label = list(v);
         break;
       case "project":
-        filter.project = v.trim();
-        break;
       case "workstream":
-      case "ws":
-        filter.workstream = v.trim();
+        filter.project = v.trim().replace(/^\+/, "");
         break;
       case "cycle":
       case "week":
-        filter.cycle = v.trim();
+        filter.week = v.trim();
+        break;
+      case "backlog":
+        filter.backlog = yes(v);
         break;
       case "due":
         filter.dueBefore = v.trim();
         break;
-      case "parent":
-        filter.parent = v.trim();
+      case "agent":
+        filter.agent = v.trim().replace(/^@/, "");
         break;
-      case "priority":
-        filter.priority = list(v).map(Number) as Priority[];
+      case "important":
+        filter.important = yes(v);
         break;
       case "text":
         filter.text = v.trim();
@@ -69,7 +68,7 @@ export function parseEmbedQuery(src: string, me: string): { filter: IssueFilter;
         break;
     }
   }
-  if (!filter.status && !filter.statusType) filter.statusType = ["backlog", "unstarted", "started", "review"];
+  if (!filter.status && !filter.statusType) filter.statusType = ["todo", "doing", "review"];
   return { filter, limit, title };
 }
 
@@ -91,14 +90,10 @@ export class SublinearEmbed extends MarkdownRenderChild {
     const el = this.containerEl;
     el.empty();
     el.addClass("tl-embed");
-    if (!this.plugin.ready) {
-      el.createDiv({ cls: "tl-muted", text: "Sublinear workspace not initialised." });
-      return;
-    }
+    if (!this.plugin.ready) return void el.createDiv({ cls: "tl-muted", text: "Sublinear workspace not set up yet." });
     const ws = this.plugin.ws;
-    let q;
     try {
-      q = parseEmbedQuery(this.src, this.plugin.me);
+      const q = parseEmbedQuery(this.src);
       const issues = ws.query(q.filter);
       const head = el.createDiv({ cls: "tl-embed-head" });
       setIcon(head.createSpan(), "list-todo");
@@ -106,14 +101,15 @@ export class SublinearEmbed extends MarkdownRenderChild {
       head.createSpan({ cls: "tl-group-count", text: String(issues.length) });
       if (!issues.length) el.createDiv({ cls: "tl-muted tl-pad", text: "No matching issues." });
       for (const i of issues.slice(0, q.limit)) {
-        const r = el.createDiv({ cls: "tl-row tl-embed-row" + (ws.isLeaseActive(i) ? " is-live" : "") });
-        priorityIcon(r.createSpan({ cls: "tl-row-pri" }), i.priority);
-        r.createSpan({ cls: "tl-row-id tl-mono", text: i.id });
+        const live = ws.isLeaseActive(i);
+        const r = el.createDiv({ cls: "tl-row tl-embed-row" + (live ? " is-live" : "") });
         statusIcon(r.createSpan({ cls: "tl-row-status" }), ws.status(i.status));
+        starIcon(r, i.important);
+        r.createSpan({ cls: "tl-row-id tl-mono", text: i.id });
         r.createSpan({ cls: "tl-row-title", text: i.title });
         const meta = r.createSpan({ cls: "tl-row-meta" });
         for (const l of i.labels.slice(0, 2)) labelChip(meta, l, ws.config.labels.find((x) => x.name === l)?.color);
-        avatar(r.createSpan({ cls: "tl-row-avatar" }), i.assignee, { live: ws.isLeaseActive(i) });
+        if (i.agent) avatar(meta, `agent:${i.agent}`, { live, size: 16 });
         r.onclick = () => this.plugin.revealIssue(i.id);
       }
       if (issues.length > q.limit) el.createDiv({ cls: "tl-muted tl-pad", text: `… ${issues.length - q.limit} more` });

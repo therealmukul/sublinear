@@ -1,8 +1,7 @@
 import { FuzzySuggestModal, Menu, Modal, Notice, Setting, type App } from "obsidian";
-import { cycleLabel, dueLabel, parseDue, shiftCycle } from "../../core/dates";
+import { dueLabel, parseDue, shiftWeek, weekLabel } from "../../core/dates";
 import type { Workspace } from "../../core/store";
-import { PRIORITY_LABELS, type Issue, type Priority } from "../../core/types";
-import { displayName } from "./icons";
+import { STATUSES, type Issue, type Project } from "../../core/types";
 
 type Pos = MouseEvent | KeyboardEvent | HTMLElement;
 
@@ -15,101 +14,27 @@ function show(menu: Menu, at: Pos) {
   }
 }
 
-export function statusMenu(ws: Workspace, at: Pos, current: string | undefined, pick: (s: string) => void) {
+export function statusMenu(at: Pos, current: string | undefined, pick: (s: string) => void) {
   const m = new Menu();
-  ws.config.statuses.forEach((s, i) =>
-    m.addItem((it) =>
-      it.setTitle(`${s.name}`).setChecked(s.name === current).setSection(String(i < 2 ? 0 : i < 4 ? 1 : 2)).onClick(() => pick(s.name)),
-    ),
+  STATUSES.forEach((s, i) =>
+    m.addItem((it) => it.setTitle(s.name).setChecked(s.name === current).setSection(i < 3 ? "open" : "closed").onClick(() => pick(s.name))),
   );
   show(m, at);
 }
 
-export function priorityMenu(at: Pos, current: Priority | undefined, pick: (p: Priority) => void) {
+/** Plan into a week, or back to the backlog. */
+export function weekMenu(ws: Workspace, at: Pos, current: string | undefined, pick: (w: string | undefined) => void) {
   const m = new Menu();
-  for (const p of [0, 1, 2, 3, 4] as Priority[])
-    m.addItem((it) => it.setTitle(`${PRIORITY_LABELS[p]}  ·  ${p}`).setChecked(p === current).onClick(() => pick(p)));
-  show(m, at);
-}
-
-export function assigneeMenu(ws: Workspace, me: string, at: Pos, current: string | undefined, pick: (a: string) => void) {
-  const m = new Menu();
-  m.addItem((it) => it.setTitle("Unassigned").setIcon("circle-dashed").setChecked(!current).onClick(() => pick("")));
-  const humans = [...new Set([me, ...ws.config.members].filter(Boolean))];
-  for (const h of humans)
-    m.addItem((it) => it.setTitle(h === me ? `${h} (me)` : h).setIcon("user").setChecked(current === h).setSection("humans").onClick(() => pick(h)));
-  for (const a of ws.config.agents)
-    m.addItem((it) =>
-      it.setTitle(a.name).setIcon("bot").setChecked(current === `agent:${a.id}`).setSection("agents").onClick(() => pick(`agent:${a.id}`)),
-    );
-  if (current && !humans.includes(current) && !ws.config.agents.some((a) => `agent:${a.id}` === current))
-    m.addItem((it) => it.setTitle(displayName(current)).setChecked(true).setSection("other"));
-  show(m, at);
-}
-
-export function labelMenu(app: App, ws: Workspace, at: Pos, current: string[], pick: (labels: string[]) => void) {
-  const m = new Menu();
-  const all = [...new Set([...ws.config.labels.map((l) => l.name), ...current])];
-  for (const l of all)
-    m.addItem((it) =>
-      it.setTitle(l).setChecked(current.includes(l)).onClick(() => {
-        pick(current.includes(l) ? current.filter((x) => x !== l) : [...current, l]);
-      }),
-    );
-  m.addItem((it) =>
-    it.setTitle("New label…").setIcon("plus").setSection("new").onClick(() => {
-      new PromptModal(app, "New label", "", async (name) => {
-        const n = name.trim();
-        if (!n) return;
-        if (!ws.config.labels.some((l) => l.name === n)) {
-          ws.config.labels.push({ name: n, color: "#95a2b3" });
-          await ws.saveConfig();
-        }
-        pick([...current, n]);
-      }).open();
-    }),
-  );
-  show(m, at);
-}
-
-/** Where an issue lives: a project (grouped under its workstream) or a workstream directly. */
-export function scopeMenu(
-  ws: Workspace,
-  at: Pos,
-  current: { project?: string; workstream?: string },
-  pick: (v: { project?: string; workstream?: string }) => void,
-) {
-  const m = new Menu();
-  m.addItem((it) => it.setTitle("None").setIcon("circle-dashed").setChecked(!current.project && !current.workstream).onClick(() => pick({})));
-  const live = (st: string) => !["completed", "canceled", "archived"].includes(st);
-  for (const w of ws.allWorkstreams().filter((x) => live(x.status))) {
-    m.addItem((it) =>
-      it.setTitle(w.name).setIcon("waypoints").setSection(w.slug)
-        .setChecked(!current.project && current.workstream === w.slug)
-        .onClick(() => pick({ workstream: w.slug })),
-    );
-    for (const p of ws.projectsIn(w.slug).filter((x) => live(x.status)))
-      m.addItem((it) =>
-        it.setTitle(`   ${p.name}`).setIcon("folder-kanban").setSection(w.slug).setChecked(current.project === p.slug).onClick(() => pick({ project: p.slug })),
-      );
-  }
-  for (const p of ws.allProjects().filter((x) => live(x.status) && (!x.workstream || !ws.workstream(x.workstream))))
-    m.addItem((it) => it.setTitle(p.name).setIcon("folder-kanban").setSection("loose").setChecked(current.project === p.slug).onClick(() => pick({ project: p.slug })));
-  show(m, at);
-}
-
-export function cycleMenu(ws: Workspace, at: Pos, current: string | undefined, pick: (c: string | undefined) => void) {
-  const m = new Menu();
-  const cur = ws.currentCycle();
+  const cur = ws.currentWeek();
   const opts: [string, string][] = [
     ["This week", cur],
-    ["Next week", shiftCycle(cur, 1)],
-    ["In two weeks", shiftCycle(cur, 2)],
+    ["Next week", shiftWeek(cur, 1)],
+    ["In two weeks", shiftWeek(cur, 2)],
   ];
-  for (const [label, c] of opts)
-    m.addItem((it) => it.setTitle(`${label}  ·  ${cycleLabel(c)}`).setIcon("calendar-range").setChecked(current === c).onClick(() => pick(c)));
-  if (current && !opts.some(([, c]) => c === current)) m.addItem((it) => it.setTitle(`${current} (${cycleLabel(current)})`).setChecked(true));
-  m.addItem((it) => it.setTitle("Not planned").setIcon("circle-dashed").setSection("none").setChecked(!current).onClick(() => pick(undefined)));
+  for (const [label, w] of opts)
+    m.addItem((it) => it.setTitle(`${label}  ·  ${weekLabel(w)}`).setIcon("calendar-range").setChecked(current === w).onClick(() => pick(w)));
+  if (current && !opts.some(([, w]) => w === current)) m.addItem((it) => it.setTitle(`${weekLabel(current)} (${current})`).setChecked(true));
+  m.addItem((it) => it.setTitle("Backlog (no week)").setIcon("inbox").setSection("none").setChecked(!current).onClick(() => pick(undefined)));
   show(m, at);
 }
 
@@ -132,46 +57,96 @@ export function dueMenu(app: App, ws: Workspace, at: Pos, current: string | unde
       }, { placeholder: "fri, +3d, 12/15, 2026-12-15", cta: "Set due date" }).open(),
     ),
   );
-  if (current) m.addItem((it) => it.setTitle("Clear due date").setIcon("x").setSection("custom").onClick(() => pick(undefined)));
+  if (current) m.addItem((it) => it.setTitle("No due date").setIcon("x").setSection("custom").onClick(() => pick(undefined)));
   show(m, at);
 }
 
-interface ScopeItem {
-  label: string;
-  value: { project?: string; workstream?: string };
+export function labelMenu(app: App, ws: Workspace, at: Pos, current: string[], pick: (labels: string[]) => void) {
+  const m = new Menu();
+  const all = [...new Set([...ws.config.labels.map((l) => l.name), ...current])];
+  for (const l of all)
+    m.addItem((it) => it.setTitle(l).setChecked(current.includes(l)).onClick(() => pick(current.includes(l) ? current.filter((x) => x !== l) : [...current, l])));
+  m.addItem((it) =>
+    it.setTitle("New label…").setIcon("plus").setSection("new").onClick(() => {
+      new PromptModal(app, "New label", "", async (name) => {
+        const n = name.trim().replace(/^#/, "");
+        if (!n) return;
+        if (!ws.config.labels.some((l) => l.name === n)) {
+          ws.config.labels.push({ name: n, color: "#95a2b3" });
+          await ws.saveConfig();
+        }
+        pick([...current, n]);
+      }).open();
+    }),
+  );
+  show(m, at);
 }
 
-export class ScopeSuggestModal extends FuzzySuggestModal<ScopeItem> {
-  private items: ScopeItem[];
+/** Projects as an indented menu (done projects left out). */
+export function projectMenu(ws: Workspace, at: Pos, current: string | undefined, pick: (slug: string | undefined) => void) {
+  const m = new Menu();
+  m.addItem((it) => it.setTitle("No project").setIcon("circle-dashed").setChecked(!current).onClick(() => pick(undefined)));
+  for (const { project: p, depth } of projectList(ws))
+    m.addItem((it) =>
+      it.setTitle(`${"   ".repeat(depth)}${p.name}`).setIcon(depth ? "corner-down-right" : "folder").setSection("projects").setChecked(current === p.slug).onClick(() => pick(p.slug)),
+    );
+  show(m, at);
+}
+
+/** Who does it: you, or an agent. */
+export function agentMenu(ws: Workspace, at: Pos, current: string | undefined, pick: (agent: string | undefined) => void) {
+  const m = new Menu();
+  m.addItem((it) => it.setTitle("Me").setIcon("user").setChecked(!current).onClick(() => pick(undefined)));
+  for (const a of ws.config.agents)
+    m.addItem((it) => it.setTitle(`Delegate to ${a.name}`).setIcon("bot").setSection("agents").setChecked(current === a.id).onClick(() => pick(a.id)));
+  show(m, at);
+}
+
+/** Projects in tree order with their depth. */
+export function projectList(ws: Workspace, opts: { includeDone?: boolean } = {}): { project: Project; depth: number }[] {
+  const out: { project: Project; depth: number }[] = [];
+  const walk = (parent: string | undefined, depth: number) => {
+    for (const p of ws.children(parent)) {
+      if (p.status === "done" && !opts.includeDone) continue;
+      out.push({ project: p, depth });
+      walk(p.slug, depth + 1);
+    }
+  };
+  walk(undefined, 0);
+  return out;
+}
+
+interface ProjectItem {
+  label: string;
+  slug?: string;
+}
+
+export class ProjectSuggestModal extends FuzzySuggestModal<ProjectItem> {
+  private items: ProjectItem[];
   constructor(
     app: App,
     ws: Workspace,
     placeholder: string,
-    private onPick: (v: { project?: string; workstream?: string }) => void,
-    opts: { workstreamsOnly?: boolean } = {},
+    private onPick: (slug: string | undefined) => void,
+    opts: { allowNone?: boolean; includeDone?: boolean; exclude?: Set<string> } = {},
   ) {
     super(app);
     this.setPlaceholder(placeholder);
-    const live = (st: string) => !["completed", "canceled", "archived"].includes(st);
-    this.items = [{ label: "None", value: {} }];
-    for (const w of ws.allWorkstreams().filter((x) => live(x.status))) {
-      this.items.push({ label: `◇ ${w.name}`, value: { workstream: w.slug } });
-      if (!opts.workstreamsOnly)
-        for (const p of ws.projectsIn(w.slug).filter((x) => live(x.status)))
-          this.items.push({ label: `${w.name} › ${p.name}`, value: { project: p.slug } });
+    this.items = opts.allowNone ? [{ label: "No project" }] : [];
+    for (const { project: p } of projectList(ws, { includeDone: opts.includeDone })) {
+      if (opts.exclude?.has(p.slug)) continue;
+      const path = [...ws.ancestors(p.slug)].reverse().map((a) => a.name);
+      this.items.push({ label: [...path, p.name].join(" › ") + (p.status === "done" ? " (done)" : ""), slug: p.slug });
     }
-    if (!opts.workstreamsOnly)
-      for (const p of ws.allProjects().filter((x) => live(x.status) && (!x.workstream || !ws.workstream(x.workstream))))
-        this.items.push({ label: p.name, value: { project: p.slug } });
   }
   getItems() {
     return this.items;
   }
-  getItemText(i: ScopeItem) {
+  getItemText(i: ProjectItem) {
     return i.label;
   }
-  onChooseItem(i: ScopeItem) {
-    this.onPick(i.value);
+  onChooseItem(i: ProjectItem) {
+    this.onPick(i.slug);
   }
 }
 

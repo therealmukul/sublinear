@@ -14,15 +14,17 @@ export function agentsMdSection(): string {
   return `${AGENTS_MD_MARKER}
 ## My work tracker (Sublinear)
 
-I track all my work — across workstreams and projects — in Sublinear, inside my Obsidian vault. When I ask about my
-tasks, my week, what's on my plate, a standup or status update, or to track/plan something, use the \`sublinear_*\` MCP
-tools (or the \`sublinear\` CLI):
+I track all my work in Sublinear, inside my Obsidian vault: projects (ongoing areas or efforts with a target date, each
+with its own notes and links) and the issues in them, planned week by week. When I ask about my tasks, my week, what's
+on my plate, a standup or status update, or to track/plan something, use the \`sublinear_*\` MCP tools (or the
+\`sublinear\` CLI):
 
-- Orient: \`sublinear status\` (this week, due soon, inbox) and \`sublinear projects\` (workstreams → projects).
-- Capture: \`sublinear create "Title p2 +project due:fri cycle:this"\` — always file it under the right workstream/project.
-- Plan: \`sublinear week\`, \`sublinear plan <ID…> --cycle next --due fri\`.
+- Orient: \`sublinear status\` (my week, overdue, to review, projects). Read a project: \`sublinear show <project>\`.
+- Capture: \`sublinear add "Title +project due:fri week:this"\`, always under the right project.
+- Plan: \`sublinear set <ID…> --week next --due fri\`.
+- Save project context (docs, decisions): \`sublinear project <slug> --note "…"\` or \`--link <url> --title "…"\`.
 - Report: \`sublinear report --standup\` or \`sublinear report --since 7d\`.
-- Doing a task yourself: \`sublinear context <ID>\`, \`sublinear claim <ID>\`, \`sublinear note\`, then
+- Doing a task yourself: \`sublinear show <ID>\`, \`sublinear start <ID>\`, \`sublinear comment\` for progress, then
   \`sublinear done <ID> --summary "…"\` (moves it to In Review for me).
 ${AGENTS_MD_MARKER}
 `;
