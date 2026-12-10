@@ -1,4 +1,5 @@
 import { cycleLabel, dueLabel } from "./dates";
+import { linkLabel, parseLink } from "./links";
 import { checklistProgress, extractWikilinks } from "./markdown";
 import type { Workspace } from "./store";
 import { PRIORITY_LABELS, type Issue } from "./types";
@@ -13,6 +14,7 @@ export interface LinkedNote {
 export type LinkResolver = (link: string) => Promise<LinkedNote | undefined>;
 
 const MAX_NOTE_CHARS = 6000;
+const MAX_PROJECT_CONTEXT_CHARS = 4000;
 
 /**
  * Build a self-contained, agent-ready briefing for an issue: everything an
@@ -58,6 +60,14 @@ export async function buildContext(
   ].filter(Boolean);
   if (background.length) out.push("", "## Background", "", ...background.flatMap((b) => [b, ""]));
 
+  if (project && (project.links.length || project.context)) {
+    out.push("", `## Project context — ${project.name}`, "");
+    for (const l of project.links.map(parseLink)) out.push(`- ${l.kind}: ${l.title ? `${l.title} — ` : ""}${l.url}`);
+    if (project.links.length && project.context) out.push("");
+    if (project.context) out.push(truncate(project.context, MAX_PROJECT_CONTEXT_CHARS));
+    out.push("", `_Full project context: \`sublinear project show ${project.slug}\`._`);
+  }
+
   if (issue.parent) {
     const p = ws.get(issue.parent);
     out.push("", "## Parent", "", p ? `- ${p.id} [${p.status}] ${p.title}${p.description ? `\n\n${indent(truncate(p.description, 1500))}` : ""}` : `- ${issue.parent} (missing)`);
@@ -79,7 +89,7 @@ export async function buildContext(
 
   if (opts.resolve) {
     const links = extractWikilinks(
-      [issue.description, ...issue.comments.map((c) => c.body)].join("\n"),
+      [issue.description, ...issue.comments.map((c) => c.body), project?.context ?? ""].join("\n"),
     ).filter((l) => !ws.get(l));
     const notes = (await Promise.all(links.map((l) => opts.resolve!(l)))).filter(
       (n): n is LinkedNote => !!n,
@@ -115,6 +125,47 @@ export async function buildContext(
     `   This moves it to In Review for the human. Don't mark Done yourself unless told to.`,
     `6. Found follow-up work? \`sublinear create "title" --parent ${issue.id}\` instead of expanding scope.`,
   );
+  return out.join("\n");
+}
+
+/** Everything in a project's context space, as markdown for an agent or a human. */
+export async function buildProjectContext(
+  ws: Workspace,
+  slug: string,
+  opts: { resolve?: LinkResolver } = {},
+): Promise<string> {
+  const p = ws.project(ws.resolveProject(slug))!;
+  const w = p.workstream ? ws.workstream(p.workstream) : undefined;
+  const out: string[] = [`# ${p.name}`, ""];
+  const meta: [string, string | undefined][] = [
+    ["Slug", p.slug],
+    ["Status", p.status],
+    ["Workstream", w?.name ?? p.workstream],
+    ["Target", p.target ? `${p.target} (${dueLabel(p.target, ws.now())})` : undefined],
+    ["Lead", p.lead],
+    ["File", p.path],
+  ];
+  for (const [k, v] of meta) if (v) out.push(`- **${k}:** ${v}`);
+  out.push("", "## Description", "", p.description || "_No description._");
+  out.push("", "## Links", "");
+  if (p.links.length) for (const l of p.links.map(parseLink)) out.push(`- ${l.kind}: ${l.title ? `[${linkLabel(l)}](${l.url})` : l.url}`);
+  else out.push("_None yet. Add one with `sublinear project link " + p.slug + " <url> --title \"…\"`._");
+  out.push("", "## Context", "", p.context || "_Empty. Add notes with `sublinear project note " + p.slug + " \"…\"`._");
+
+  if (opts.resolve && p.context) {
+    const links = extractWikilinks(p.context).filter((l) => !ws.get(l));
+    const notes = (await Promise.all(links.map((l) => opts.resolve!(l)))).filter((n): n is LinkedNote => !!n);
+    if (notes.length) {
+      out.push("", "## Linked notes", "");
+      for (const n of notes) out.push(`### [[${n.link}]] (${n.path})`, "", truncate(n.content, MAX_NOTE_CHARS), "");
+    }
+  }
+
+  const s = ws.stats({ project: p.slug });
+  const open = ws.query({ project: p.slug, statusType: ["backlog", "unstarted", "started", "review"] });
+  out.push("", `## Open issues (${open.length} open · ${s.completed} done)`, "");
+  for (const i of open) out.push(`- ${i.id} [${i.status}] ${i.title}${i.due ? ` — due ${i.due}` : ""}`);
+  if (!open.length) out.push("_None._");
   return out.join("\n");
 }
 

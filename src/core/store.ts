@@ -1,4 +1,5 @@
-import { cycleOf, parseDue, resolveCycle } from "./dates";
+import { cycleOf, parseDue, resolveCycle, ymd } from "./dates";
+import { formatLink, linkUrl } from "./links";
 import {
   checklistProgress,
   parseIssue,
@@ -675,12 +676,52 @@ export class Workspace {
     return this.persist(issue);
   }
 
-  async saveProject(p: Omit<Project, "path"> & { path?: string }): Promise<Project> {
+  async saveProject(p: Omit<Project, "path" | "context"> & { path?: string; context?: string }): Promise<Project> {
     await this.fs.mkdir(PROJECTS_DIR);
-    const full: Project = { ...p, path: p.path ?? `${PROJECTS_DIR}/${p.slug}.md` };
+    const full: Project = { ...p, context: p.context ?? "", path: p.path ?? `${PROJECTS_DIR}/${p.slug}.md` };
     await this.fs.write(full.path, serializeProject(full));
     this.projects.set(full.slug, full);
     return full;
+  }
+
+  /**
+   * Add to a project's context space: a dated note, a link (optionally
+   * titled), or remove a link. Re-reads the file first so edits made by hand
+   * in Obsidian a moment ago are never lost.
+   */
+  async addProjectContext(
+    slug: string,
+    add: { note?: string; link?: string; title?: string; removeLink?: string },
+    actor: string,
+  ): Promise<Project> {
+    const key = this.resolveProject(slug);
+    const prev = this.projects.get(key)!;
+    let p = prev;
+    try {
+      p = parseProject(await this.fs.read(prev.path), prev.path);
+    } catch {
+      // File vanished or unreadable: fall back to what we have in memory.
+    }
+    const links = [...p.links];
+    if (add.removeLink) {
+      const url = linkUrl(add.removeLink);
+      const i = links.findIndex((l) => linkUrl(l) === url);
+      if (i === -1) throw new SublinearError(`${key} has no link ${url}`, "not_found");
+      links.splice(i, 1);
+    }
+    if (add.link?.trim()) {
+      const url = add.link.trim();
+      const i = links.findIndex((l) => linkUrl(l) === url);
+      const entry = formatLink(url, add.title);
+      if (i === -1) links.push(entry);
+      else if (add.title) links[i] = entry; // re-adding with a title renames it
+    }
+    let context = p.context;
+    if (add.note?.trim()) {
+      const entry = `### ${ymd(this.now())} · ${actor}\n${add.note.trim()}`;
+      context = context.trim() ? `${context.trim()}\n\n${entry}` : entry;
+    }
+    return this.saveProject({ ...p, links, context });
   }
 
   async saveWorkstream(w: Omit<Workstream, "path"> & { path?: string }): Promise<Workstream> {

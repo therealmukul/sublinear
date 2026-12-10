@@ -1,4 +1,4 @@
-import { buildContext, type LinkResolver } from "../core/context";
+import { buildContext, buildProjectContext, type LinkResolver } from "../core/context";
 import { cycleEnd, cycleLabel, dueLabel, parseDue, resolveCycle, ymd } from "../core/dates";
 import { checklistProgress } from "../core/markdown";
 import { parseQuickAdd, resolveAssignee } from "../core/quickadd";
@@ -616,9 +616,43 @@ export const TOOLS: ToolDef[] = [
         target: a.target ? parseDue(a.target, ws.now()) : prev?.target,
         links: prev?.links ?? [],
         description: a.description ?? prev?.description ?? "",
+        context: prev?.context ?? "",
         path: prev?.path,
       });
       return { text: `Saved project ${p.slug} → ${p.path}`, data: p };
+    },
+  },
+  {
+    name: "sublinear_project",
+    description:
+      "Everything known about one project: description, its links (Google Docs, Sheets, tickets, threads), the free-form context notes the user keeps for it, linked [[notes]] from the vault, and its open issues. Read this before planning or doing work in a project.",
+    inputSchema: obj({ project: S.str("Project slug or name") }, ["project"]),
+    async run({ ws, resolve }, a) {
+      const slug = ws.resolveProject(a.project);
+      const md = await buildProjectContext(ws, slug, { resolve });
+      return { text: md, data: { ...ws.project(slug)!, markdown: md } };
+    },
+  },
+  {
+    name: "sublinear_project_context",
+    description:
+      "Add to a project's context space, where the user keeps anything related to the project. Save a note (decisions, meeting takeaways, pasted snippets; markdown, [[Note]] links welcome) and/or attach a link (Google Doc, Sheet, Figma, ticket, Slack thread) with an optional title. Re-adding a link with a title renames it; remove_link drops one.",
+    inputSchema: obj(
+      {
+        project: S.str("Project slug or name"),
+        note: S.str("Markdown to append, stamped with today's date and your name"),
+        link: S.str("URL to attach"),
+        title: S.str("Title for the link, e.g. 'Cutover plan'"),
+        remove_link: S.str("URL of a link to remove"),
+      },
+      ["project"],
+    ),
+    async run({ ws, actor }, a) {
+      if (!a.note?.trim() && !a.link?.trim() && !a.remove_link?.trim())
+        throw new SublinearError("Nothing to add: pass note, link or remove_link");
+      const p = await ws.addProjectContext(a.project, { note: a.note, link: a.link, title: a.title, removeLink: a.remove_link }, actor);
+      const did = [a.note?.trim() && "note", a.link?.trim() && "link", a.remove_link?.trim() && "removed link"].filter(Boolean).join(" + ");
+      return { text: `Saved ${did} to ${p.slug} → ${p.path}`, data: p };
     },
   },
 ];

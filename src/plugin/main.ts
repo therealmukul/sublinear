@@ -111,8 +111,9 @@ export default class SublinearPlugin extends Plugin {
       workstream: "platform",
       lead: me,
       target: parseDue("+4w", now),
-      links: [],
+      links: ["[Sublinear README](https://github.com/therealmukul/sublinear#readme)"],
       description: "A finite project with a target date. Replace it with something real.",
+      context: "This is the project's context space. Dump anything related here: Google Docs and Sheets (use **Link**), meeting notes, decisions, snippets. Agents read it as background for every issue in the project.",
     });
     const welcome = await ws.create(
       {

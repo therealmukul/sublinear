@@ -131,6 +131,11 @@ sublinear create "Write the cutover plan p1 +stripe-v3-migration due:fri cycle:t
 - **Upcoming:** the next two weeks of due dates, day by day.
 - **Workstreams and projects** in the sidebar as a tree. A workstream page shows its projects with progress
   bars and target dates; a project page shows its issues.
+- **Project context:** every project page has a *Context* panel, a free space for anything related to the
+  project: Google Docs and Sheets, Figma files, tickets, Slack threads, meeting notes, decisions, snippets.
+  Add a link (it shows up as *Google Sheet*, *GitHub PR* and so on) or a note with the buttons, or just paste
+  or drop a URL or some text onto the panel. *Edit* opens the project note, where everything under
+  `## Context` is yours to write freely. Agents read it as background for every issue in the project.
 - **Inbox** and **Review:** comments waiting for you and work your agents handed back.
 - **List or board** in every view, grouped by status, priority, workstream, project, due date or assignee.
 - **Detail panel:** edit everything inline — project, week, due date, links (tickets, PRs, docs, threads),
@@ -164,6 +169,8 @@ agent and open Obsidian only when you want the visual board. Ask in plain langua
 - *"Push SL-14 and SL-15 to next week."*
 - *"Write my standup."* · *"Draft my weekly update for my manager, grouped by project."*
 - *"Take SL-21: draft the rollout announcement as a note in the vault."*
+- *"Save this sheet to the Stripe project: https://docs.google.com/spreadsheets/…"* · *"Note on the Stripe
+  project that we decided to dual-write for two weeks."* · *"What do we have on the Stripe project?"*
 
 When an agent does a task for you, it claims it (so other agents leave it alone), posts progress notes you see
 live, puts its output in a vault note, and hands the issue back **In Review** with a summary. You approve it,
@@ -191,6 +198,7 @@ sublinear plan SL-4 SL-9 [--cycle next] [--due fri]
 sublinear report [--standup] [--since 7d] [--ws w]
 sublinear workstream add "<name>" [--slug s] [-d desc]
 sublinear project add "<name>" [--slug s] [--ws w] [--target date] [-d desc]
+sublinear project show <slug> | note <slug> "text"|- | link <slug> <url> [--title t] | unlink <slug> <url>
 sublinear next [--claim] [--ws w] | claim SL-12 | heartbeat SL-12 | release SL-12
 sublinear note SL-12 "…" | check SL-12 <n|text> | comment SL-12 "…"
 sublinear done SL-12 --summary "…" [--link url] [--complete]
@@ -212,7 +220,8 @@ parent, then `~/.config/sublinear/config.json` (written by setup, so it works fr
 `sublinear_status`, `sublinear_projects`, `sublinear_list`, `sublinear_show`, `sublinear_context`, `sublinear_week`,
 `sublinear_plan`, `sublinear_report`, `sublinear_create`, `sublinear_update`, `sublinear_add_project`,
 `sublinear_comment`, `sublinear_note`, `sublinear_next`, `sublinear_claim`, `sublinear_heartbeat`,
-`sublinear_release`, `sublinear_check`, `sublinear_done`, `sublinear_inbox`.
+`sublinear_release`, `sublinear_check`, `sublinear_done`, `sublinear_inbox`, `sublinear_project`,
+`sublinear_project_context`.
 
 The server has no dependencies (JSON-RPC over stdio) and re-reads the files on every call, so it always sees
 edits made in Obsidian.
@@ -253,7 +262,29 @@ Drafted the rollout section in [[Stripe v3 cutover]].
 
 Projects (`Sublinear/projects/<slug>.md`) have `name`, `status`, `workstream`, `target` and `links`;
 workstreams (`Sublinear/workstreams/<slug>.md`) have `name` and `status`. The body of each is its description,
-which agents read as background. You can edit any of these files by hand; unknown frontmatter keys are kept.
+which agents read as background. A project file also has a `## Context` section, its free-form context space;
+its `links` can be bare URLs or titled markdown links:
+
+```markdown
+---
+name: Stripe v3 migration
+status: active
+workstream: payments
+target: 2027-03-31
+links: ["[Cutover plan](https://docs.google.com/document/d/…)", https://jira.example.com/PAY-300]
+---
+# Stripe v3 migration
+
+Move billing to Stripe v3 without double-charging anyone.
+
+## Context
+
+Anything goes here: paste notes, snippets, [[links]] to other notes.
+
+### 2026-12-10 · mukul
+Decided: dual-write for two weeks.
+```
+ You can edit any of these files by hand; unknown frontmatter keys are kept.
 Statuses, labels, agents, the issue key and the lease length are configured in `Sublinear/sublinear.json`.
 
 ### Uninstall

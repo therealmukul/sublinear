@@ -36,6 +36,9 @@ Capture & plan
   report [--standup] [--since 7d] [--ws w]   status update as markdown
   workstream add <name> [--slug s] [-d desc]
   project add <name> [--slug s] [--ws w] [--target date] [-d desc]
+  project show <slug>             description, links, context notes, open issues
+  project note <slug> "text"|-    append a dated note to the project's context
+  project link <slug> <url> [--title t]   attach a doc/sheet/ticket (unlink <slug> <url> removes)
 
 Doing the work (agents)
   next [--claim] [--ws w] [--project p] [--backlog] [--label l]
@@ -304,6 +307,19 @@ async function main() {
     case "project":
     case "workstream": {
       const sub = pos.shift();
+      if (cmd === "project" && sub && ["show", "note", "link", "unlink"].includes(sub)) {
+        const project = pos.shift();
+        if (!project) throw new SublinearError(`Usage: sublinear project ${sub} <slug>${sub === "note" ? ' "text"|-' : sub === "show" ? "" : " <url>"}${sub === "link" ? " [--title t]" : ""}`);
+        if (sub === "show") return call("sublinear_project", { project });
+        if (sub === "note") {
+          const note = textArg(pos.join(" ") || "-");
+          return call("sublinear_project_context", { project, note });
+        }
+        const url = pos.shift();
+        if (!url) throw new SublinearError(`Usage: sublinear project ${sub} <slug> <url>`);
+        if (sub === "unlink") return call("sublinear_project_context", { project, remove_link: url });
+        return call("sublinear_project_context", { project, link: url, title: str(flags.title) ?? (pos.join(" ") || undefined) });
+      }
       if (sub !== "add") throw new SublinearError(`Usage: sublinear ${cmd} add <name> [--slug s]${cmd === "project" ? " [--ws w] [--target date]" : ""} [-d desc]`);
       const name = pos.join(" ") || str(flags.name);
       if (!name) throw new SublinearError(`${cmd} name required`);

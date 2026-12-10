@@ -1,12 +1,36 @@
-import { ItemView, Menu, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
+import { Component, ItemView, MarkdownRenderer, Menu, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
 import { cycleLabel, daysUntil, dueLabel, parseDue, shiftCycle, ymd } from "../../core/dates";
-import { PRIORITY_LABELS, type Issue, type Priority } from "../../core/types";
+import { linkLabel, parseLink } from "../../core/links";
+import { PRIORITY_LABELS, type Issue, type Priority, type Project } from "../../core/types";
 import type SublinearPlugin from "../main";
 import { IssueDetail } from "./detail";
 import { avatar, displayName, isAgent, labelChip, priorityIcon, relTime, statusIcon } from "./icons";
 import { assigneeMenu, labelMenu, priorityMenu, PromptModal, statusMenu } from "./pickers";
 
 export const VIEW_TYPE = "sublinear-view";
+
+/** Lucide icon per link kind (see core/links.ts). */
+const LINK_ICONS: Record<string, string> = {
+  "Google Doc": "file-text",
+  "Google Sheet": "sheet",
+  "Google Slides": "presentation",
+  "Google Form": "clipboard-list",
+  "Google Drive": "hard-drive",
+  "GitHub PR": "git-pull-request",
+  "GitHub issue": "circle-dot",
+  GitHub: "github",
+  "GitLab MR": "git-merge",
+  Figma: "figma",
+  Slack: "message-square",
+  Notion: "book-open",
+  Confluence: "book-open",
+  Jira: "ticket",
+  Linear: "ticket",
+  Miro: "layout-dashboard",
+  Loom: "video",
+  Office: "file-text",
+  Dropbox: "folder",
+};
 
 type Scope =
   | "inbox" | "today" | "week" | "upcoming" | "active" | "backlog" | "all" | "agents" | "review"
@@ -36,6 +60,10 @@ export class SublinearView extends ItemView {
   private detailEl!: HTMLElement;
   private detailStale = false;
   private renderTimer: number | null = null;
+  /** Owns markdown rendered in the project context panel; replaced each render. */
+  private ctxComp = new Component();
+  /** Projects whose context panel the user collapsed. */
+  private ctxCollapsed = new Set<string>();
 
   constructor(leaf: WorkspaceLeaf, private plugin: SublinearPlugin) {
     super(leaf);
@@ -83,6 +111,7 @@ export class SublinearView extends ItemView {
   }
 
   async onClose() {
+    this.ctxComp.unload();
     this.detail?.destroy();
   }
 
@@ -376,7 +405,10 @@ export class SublinearView extends ItemView {
 
   private fillContent(content: HTMLElement) {
     if (this.state.scope === "agents") return this.renderAgents(content);
-    if (this.state.scope.startsWith("project:")) this.renderProjectHeader(content, this.state.scope.slice(8));
+    if (this.state.scope.startsWith("project:")) {
+      this.renderProjectHeader(content, this.state.scope.slice(8));
+      this.renderProjectContext(content, this.state.scope.slice(8));
+    }
     if (this.state.scope.startsWith("ws:")) this.renderWorkstreamHeader(content, this.state.scope.slice(3));
     if (this.state.scope === "week") this.renderWeekHeader(content);
     const issues = this.scopedIssues();
@@ -655,6 +687,115 @@ export class SublinearView extends ItemView {
     h.createSpan({ cls: "tl-muted", text: `${done}/${total} done` });
     const open = h.createEl("button", { cls: "tl-ghost", text: "Open note" });
     open.onclick = () => this.plugin.openPath(p.path);
+  }
+
+  /**
+   * The project's context space: links (docs, sheets, tickets) and free-form
+   * notes, stored in the project file under `## Context`. Paste or drop a URL
+   * onto the panel to attach it; paste text to save it as a note.
+   */
+  private renderProjectContext(content: HTMLElement, slug: string) {
+    const ws = this.plugin.ws;
+    const p = ws.project(slug);
+    if (!p) return;
+    this.ctxComp.unload();
+    this.ctxComp = new Component();
+    this.ctxComp.load();
+
+    const collapsed = this.ctxCollapsed.has(slug);
+    const box = content.createDiv({ cls: "tl-ctx" + (collapsed ? " is-collapsed" : "") });
+    box.tabIndex = 0;
+    const head = box.createDiv({ cls: "tl-ctx-head" });
+    const toggle = head.createSpan({ cls: "tl-ctx-title" });
+    setIcon(toggle.createSpan({ cls: "tl-ctx-chevron" }), collapsed ? "chevron-right" : "chevron-down");
+    setIcon(toggle.createSpan({ cls: "tl-nav-icon" }), "library");
+    toggle.createSpan({ text: "Context" });
+    const n = p.links.length;
+    toggle.createSpan({ cls: "tl-muted", text: n || p.context ? ` · ${n} link${n === 1 ? "" : "s"}${p.context ? " · notes" : ""}` : "" });
+    toggle.onclick = () => {
+      if (collapsed) this.ctxCollapsed.delete(slug);
+      else this.ctxCollapsed.add(slug);
+      this.renderContentOnly();
+    };
+    const actions = head.createDiv({ cls: "tl-ctx-actions" });
+    const btn = (icon: string, text: string, fn: () => void) => {
+      const b = actions.createEl("button", { cls: "tl-ghost tl-ctx-btn" });
+      setIcon(b.createSpan(), icon);
+      b.createSpan({ text });
+      b.onclick = fn;
+    };
+    btn("link", "Link", () => this.addContextLink(p));
+    btn("sticky-note", "Note", () => this.addContextNote(p));
+    btn("pencil", "Edit", () => this.plugin.openPath(p.path));
+    if (collapsed) return;
+
+    const links = box.createDiv({ cls: "tl-ctx-links" });
+    for (const entry of p.links) {
+      const l = parseLink(entry);
+      const chip = links.createDiv({ cls: "tl-ctx-link" });
+      chip.setAttr("aria-label", `${l.kind}\n${l.url}`);
+      setIcon(chip.createSpan({ cls: "tl-ctx-link-icon" }), LINK_ICONS[l.kind] ?? "link");
+      const a = chip.createEl("a", { text: linkLabel(l), href: l.url, cls: "tl-link" });
+      a.target = "_blank";
+      if (l.title || l.kind !== "Link") chip.createSpan({ cls: "tl-muted tl-ctx-kind", text: l.kind });
+      const x = chip.createSpan({ cls: "tl-dep-x", text: "×", attr: { "aria-label": "Remove link" } });
+      x.onclick = () => this.mutate(() => ws.addProjectContext(p.slug, { removeLink: l.url }, this.plugin.me));
+    }
+
+    const notes = box.createDiv({ cls: "tl-ctx-notes markdown-rendered" });
+    if (p.context) MarkdownRenderer.render(this.plugin.app, p.context, notes, this.plugin.fullPath(p.path), this.ctxComp);
+    else if (!p.links.length)
+      notes.createDiv({
+        cls: "tl-muted",
+        text: "A free space for this project: Google Docs and Sheets, tickets, threads, meeting notes, decisions, snippets. Paste or drop a link or some text here, or use the buttons above. Agents read it as background for every issue in this project.",
+      });
+
+    const urlOf = (t: string) => {
+      const v = t.trim();
+      return /^https?:\/\/\S+$/.test(v) ? v : undefined;
+    };
+    const take = (text: string) => {
+      if (!text.trim()) return;
+      const url = urlOf(text);
+      this.mutate(() => ws.addProjectContext(p.slug, url ? { link: url } : { note: text }, this.plugin.me));
+      new Notice(url ? "Link added to project context" : "Note added to project context");
+    };
+    box.addEventListener("paste", (e) => {
+      if ((e.target as HTMLElement).closest("input, textarea")) return;
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      if (!text.trim()) return;
+      e.preventDefault();
+      take(text);
+    });
+    box.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      box.addClass("is-drop");
+    });
+    box.addEventListener("dragleave", () => box.removeClass("is-drop"));
+    box.addEventListener("drop", (e) => {
+      e.preventDefault();
+      box.removeClass("is-drop");
+      const uri = e.dataTransfer?.getData("text/uri-list")?.split("\n").find((l) => l && !l.startsWith("#"));
+      take(uri ?? e.dataTransfer?.getData("text/plain") ?? "");
+    });
+  }
+
+  private addContextLink(p: Project) {
+    new PromptModal(this.app, `Add link to ${p.name}`, "", (url) => {
+      const u = url.trim();
+      if (!u) return;
+      new PromptModal(this.app, "Title (optional)", "", (title) =>
+        this.mutate(() => this.plugin.ws.addProjectContext(p.slug, { link: u, title: title.trim() || undefined }, this.plugin.me)),
+        { placeholder: "e.g. Cutover plan, Capacity sheet", cta: "Add link" },
+      ).open();
+    }, { placeholder: "https://docs.google.com/…", cta: "Next" }).open();
+  }
+
+  private addContextNote(p: Project) {
+    new PromptModal(this.app, `Add note to ${p.name}`, "", (note) =>
+      note.trim() && this.mutate(() => this.plugin.ws.addProjectContext(p.slug, { note }, this.plugin.me)),
+      { multiline: true, placeholder: "Anything: decisions, meeting takeaways, pasted snippets, [[links]] to notes… (⌘↵ to save)", cta: "Add note" },
+    ).open();
   }
 
   private renderWorkstreamHeader(content: HTMLElement, slug: string) {

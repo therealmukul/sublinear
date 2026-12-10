@@ -241,10 +241,21 @@ function bodyWithTitle(body: string): { h1?: string; description: string } {
   return { h1: m[1].trim(), description: description.slice(m[0].length).trim() };
 }
 
+export const CONTEXT_HEADING = "## Context";
+
+/** Split a project body at its `## Context` heading. */
+function splitContext(body: string): { main: string; context: string } {
+  const lines = body.split(/\r?\n/);
+  const idx = lines.findIndex((l) => l.trim() === CONTEXT_HEADING);
+  if (idx === -1) return { main: body, context: "" };
+  return { main: lines.slice(0, idx).join("\n"), context: lines.slice(idx + 1).join("\n").trim() };
+}
+
 export function parseProject(text: string, path: string): Project {
   const { data, body } = splitFrontmatter(text);
   const slug = path.split("/").pop()!.replace(/\.md$/, "");
-  const { h1, description } = bodyWithTitle(body);
+  const { main, context } = splitContext(body);
+  const { h1, description } = bodyWithTitle(main);
   return {
     slug,
     name: str(data.name) ?? h1 ?? slug,
@@ -254,14 +265,19 @@ export function parseProject(text: string, path: string): Project {
     target: day(data.target),
     links: list(data.links),
     description,
+    context,
     path,
   };
 }
 
 export function serializeProject(p: Project): string {
+  // The `## Context` heading is always written so there's an obvious place to
+  // dump notes when the file is opened in Obsidian.
+  const desc = p.description?.trim() ? p.description.trim() + "\n\n" : "";
+  const ctx = p.context?.trim() ? `\n${p.context.trim()}\n` : "";
   return joinFrontmatter(
     { name: p.name, status: p.status, workstream: p.workstream, lead: p.lead, target: p.target, links: p.links },
-    `# ${p.name}\n\n${p.description ? p.description.trim() + "\n" : ""}`,
+    `# ${p.name}\n\n${desc}${CONTEXT_HEADING}\n${ctx}`,
   );
 }
 

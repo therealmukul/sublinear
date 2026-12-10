@@ -16,7 +16,7 @@
  *   Sublinear/
  *     sublinear.json             config (key prefix, statuses, labels, agents…)
  *     issues/SL-12.md           one file per issue
- *     projects/stripe-v3.md     one file per project
+ *     projects/stripe-v3.md     one file per project (description, links, ## Context)
  *     workstreams/payments.md   one file per workstream
  */
 
@@ -126,8 +126,14 @@ export interface Project {
   lead?: string;
   /** Target date, YYYY-MM-DD. */
   target?: string;
+  /** Docs, sheets, tickets, threads: bare URLs or `[Title](url)`. */
   links: string[];
   description: string;
+  /**
+   * Free-form context space: notes, pasted snippets, decisions, anything
+   * related to the project. Everything under `## Context` in the project file.
+   */
+  context: string;
   path: string;
 }
 
