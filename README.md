@@ -127,7 +127,7 @@ sublinear add "Write the cutover plan +stripe due:fri week:this !"
 
 ### In Obsidian
 
-The sidebar has four places and your projects:
+The sidebar has five places and your projects:
 
 - **Inbox:** work your agents handed back for review, questions they asked you, and what they're working on
   right now.
@@ -141,17 +141,22 @@ The sidebar has four places and your projects:
   planned* (with *Plan all*), *Carried over* from earlier weeks (with *Move all to this week*), and *Done*.
   Arrows step to next week or back. *Standup* and *Weekly report* write a note from your actual activity.
 - **Backlog:** open issues with no week, grouped by project.
+- **Everything:** every issue across all projects, by status, with closed ones collapsed at the bottom.
+- **List or board:** every issue view (Week, Backlog, Everything, Inbox, a project) can be shown as a list or as
+  a kanban board with a column per status (Todo, In Progress, In Review, Done). Drag a card to another column to
+  change its status. Switch with the toggle in the header or `v`; your choice is remembered.
 - **Projects:** a tree. A project page shows its target and progress, **link chips** (Google Docs and Sheets,
   Figma, tickets, PRs, Slack threads, each labelled by kind), its **notes**, cards for sub-projects, and its
   issues by status. Paste or drop a URL or some text onto the notes to save it; *Edit* opens the note itself.
   Agents read a project's notes and links (and its parents') as background for every issue in it.
-- **Detail panel:** only the properties that are set, as chips, plus *Add* for the rest. The description with
+- **Issue popover:** clicking an issue opens it in a card centred over the view (click outside or press `esc`
+  to close; `j`/`k` move to the next issue). It shows only the properties that are set, as chips, plus *Add* for the rest. The description with
   live checkboxes, comments, and the activity log behind a toggle. Banners show when an agent is working on
   it, when it's delegated, or when it's waiting for your review (*Approve* / *Request changes*).
 - **Quick add** in the create modal: `Review RFC #review +payments due:thu week:this !`.
 - **Keyboard:** `c` create · `j/k` move · `w` this week / back to backlog · `n` next week · `b` backlog ·
   `u` due date · `i` important · `s` status · `p` project · `l` labels · `d` delegate to an agent ·
-  `r` rename · `/` filter · `↵` open note · `esc` close.
+  `r` rename · `v` list/board · `/` filter · `↵` open note · `esc` close.
 - **Embeds:** a `sublinear` code block in any note (your daily note, a weekly review) renders a live list:
   ````markdown
   ```sublinear

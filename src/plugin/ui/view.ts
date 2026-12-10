@@ -13,8 +13,16 @@ import { agentMenu, dueMenu, labelMenu, projectMenu, PromptModal, statusMenu } f
 
 export const VIEW_TYPE = "sublinear-view";
 
-/** Where you are: three fixed places, plus one page per project. */
-export type Scope = "inbox" | "activity" | "week" | "backlog" | `project:${string}`;
+/** Where you are: a few fixed places, plus one page per project. */
+export type Scope = "inbox" | "activity" | "week" | "backlog" | "all" | `project:${string}`;
+
+/** How issue views lay out: rows grouped into sections, or a board with a column per status. */
+export type Layout = "list" | "board";
+
+/** Board columns, in workflow order. Canceled issues stay off the board. */
+const BOARD_COLUMNS = ["Todo", "In Progress", "In Review", "Done"] as const;
+/** Done fills up fast; the board shows the most recent ones. */
+const BOARD_DONE_LIMIT = 30;
 
 interface ViewState {
   scope: Scope;
@@ -24,6 +32,7 @@ interface ViewState {
   selected?: string;
   activityMode: ActivityMode;
   activityWho: Who;
+  layout: Layout;
 }
 
 interface Section {
@@ -60,7 +69,7 @@ const LINK_ICONS: Record<string, string> = {
 };
 
 export class SublinearView extends ItemView {
-  state: ViewState = { scope: "week", weekOffset: 0, navCollapsed: false, activityMode: "review", activityWho: "all" };
+  state: ViewState = { scope: "week", weekOffset: 0, navCollapsed: false, activityMode: "review", activityWho: "all", layout: "list" };
   private activityLimit = 200;
   private feedComp = new Component();
   private filter = "";
@@ -98,7 +107,8 @@ export class SublinearView extends ItemView {
   async setState(state: Partial<ViewState>, result: { history: boolean }) {
     this.state = { ...this.state, ...state };
     // Saved layouts from older versions may name views that no longer exist.
-    if (!["inbox", "activity", "week", "backlog"].includes(this.state.scope) && !this.state.scope?.startsWith("project:")) this.state.scope = "week";
+    if (!["inbox", "activity", "week", "backlog", "all"].includes(this.state.scope) && !this.state.scope?.startsWith("project:")) this.state.scope = "week";
+    if (this.state.layout !== "board") this.state.layout = "list";
     if (this.detail) this.render();
     return super.setState(state, result);
   }
@@ -109,8 +119,13 @@ export class SublinearView extends ItemView {
     root.addClass("tl-root");
     this.navEl = root.createDiv({ cls: "tl-nav" });
     this.mainEl = root.createDiv({ cls: "tl-main" });
-    this.detailEl = root.createDiv({ cls: "tl-detail" });
+    // The issue opens as a card centred over the view; click outside or Esc to close.
+    const overlay = root.createDiv({ cls: "tl-detail-overlay" });
+    this.detailEl = overlay.createDiv({ cls: "tl-detail", attr: { role: "dialog", "aria-modal": "true" } });
     this.detail = new IssueDetail(this.plugin, this.detailEl, () => this.select(undefined));
+    this.registerDomEvent(overlay, "mousedown", (e) => {
+      if (e.target === overlay) this.select(undefined);
+    });
 
     this.registerDomEvent(root, "keydown", (e) => this.onKey(e));
     this.registerDomEvent(this.detailEl, "focusout", () => {
@@ -237,6 +252,7 @@ export class SublinearView extends ItemView {
     const overdue = ws.all().some((i) => !ws.isClosed(i) && i.due && i.due < today);
     item("week", "calendar-range", "Week", ws.query({ week: "this", statusType: ["todo", "doing", "review"] }).length, { accent: overdue });
     item("backlog", "archive", "Backlog", ws.query({ backlog: true }).length);
+    item("all", "layers", "Everything", ws.query({ statusType: ["todo", "doing", "review"] }).length);
 
     const ph = nav.createDiv({ cls: "tl-nav-section tl-nav-section-row" });
     ph.createSpan({ text: "Projects" });
@@ -291,7 +307,7 @@ export class SublinearView extends ItemView {
       const o = this.state.weekOffset;
       return o === 0 ? "This week" : o === 1 ? "Next week" : o === -1 ? "Last week" : weekLabel(this.shownWeek());
     }
-    return s === "inbox" ? "Inbox" : s === "activity" ? "Activity" : "Backlog";
+    return s === "inbox" ? "Inbox" : s === "activity" ? "Activity" : s === "all" ? "Everything" : "Backlog";
   }
 
   private renderMain() {
@@ -318,6 +334,18 @@ export class SublinearView extends ItemView {
       if (this.state.weekOffset !== 0) btn("calendar-check", "Back to this week", 0);
     }
     head.createDiv({ cls: "tl-spacer" });
+    if (this.state.scope !== "activity") {
+      const seg = head.createDiv({ cls: "tl-seg tl-layout-toggle" });
+      for (const [layout, icon, label] of [
+        ["list", "list", "List"],
+        ["board", "columns-3", "Board"],
+      ] as const) {
+        const b = seg.createEl("button", { cls: this.state.layout === layout ? "is-active" : "", attr: { "aria-label": `${label} (V)` } });
+        setIcon(b, icon);
+        b.createSpan({ text: label });
+        b.onclick = () => this.setLayout(layout);
+      }
+    }
     const f = head.createEl("input", { cls: "tl-filter", type: "search", attr: { placeholder: "Filter…  ( / )" } });
     f.value = this.filter;
     f.addEventListener("input", () => {
@@ -341,6 +369,7 @@ export class SublinearView extends ItemView {
     const content = this.mainEl.querySelector<HTMLElement>(".tl-content");
     if (!content) return this.render();
     content.empty();
+    content.removeClass("is-board");
     this.rows = [];
     const slug = this.projectSlug();
     let sections: Section[];
@@ -352,11 +381,110 @@ export class SublinearView extends ItemView {
     } else if (this.state.scope === "activity") return this.renderActivityFeed(content);
     else if (this.state.scope === "inbox") sections = this.inboxSections();
     else if (this.state.scope === "backlog") sections = this.backlogSections();
+    else if (this.state.scope === "all") sections = this.allSections();
     else {
       this.renderWeekHead(content);
       sections = this.weekSections();
     }
-    this.renderSections(content, sections);
+    if (this.state.layout === "board") this.renderBoard(content, sections);
+    else this.renderSections(content, sections);
+  }
+
+  setLayout(layout: Layout) {
+    this.state.layout = layout;
+    this.app.workspace.requestSaveLayout();
+    this.render();
+  }
+
+  /**
+   * Board: one column per status, cards ordered as in the list. Drag a card
+   * to another column to change its status.
+   */
+  private renderBoard(content: HTMLElement, sections: Section[]) {
+    const ws = this.ws;
+    content.addClass("is-board");
+    const seen = new Set<string>();
+    const issues: Issue[] = [];
+    for (const s of sections) for (const i of s.items) if (!seen.has(i.id) && this.matches(i)) (seen.add(i.id), issues.push(i));
+    if (!issues.length) return this.renderEmpty(content);
+    const board = content.createDiv({ cls: "tl-board" });
+    for (const status of BOARD_COLUMNS) {
+      let items = issues.filter((i) => i.status === status);
+      if (status === "Done") items = items.sort((a, b) => (b.completedAt ?? b.updated).localeCompare(a.completedAt ?? a.updated));
+      else items = ws.sort(items);
+      const col = board.createDiv({ cls: "tl-col" });
+      const head = col.createDiv({ cls: "tl-col-head" });
+      statusIcon(head.createSpan({ cls: "tl-row-status" }), ws.status(status));
+      head.createSpan({ cls: "tl-group-label", text: status });
+      head.createSpan({ cls: "tl-group-count", text: String(items.length) });
+      head.createDiv({ cls: "tl-spacer" });
+      if (status === "Todo") {
+        const add = head.createSpan({ cls: "tl-col-add clickable-icon", attr: { "aria-label": "New issue" } });
+        setIcon(add, "plus");
+        add.onclick = () => this.plugin.openCreate(this.defaults());
+      }
+      const body = col.createDiv({ cls: "tl-col-body" });
+      const shown = status === "Done" ? items.slice(0, BOARD_DONE_LIMIT) : items;
+      for (const i of shown) this.renderCard(body, i);
+      if (items.length > shown.length) body.createDiv({ cls: "tl-muted tl-col-more", text: `+${items.length - shown.length} older` });
+      if (!items.length) body.createDiv({ cls: "tl-col-empty", text: "Drop here" });
+
+      col.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        col.addClass("is-drop");
+      });
+      col.addEventListener("dragleave", (e) => {
+        if (!col.contains(e.relatedTarget as Node)) col.removeClass("is-drop");
+      });
+      col.addEventListener("drop", (e) => {
+        e.preventDefault();
+        col.removeClass("is-drop");
+        const id = e.dataTransfer?.getData("text/x-sublinear-id");
+        const issue = id ? ws.get(id) : undefined;
+        if (issue && issue.status !== status) this.set(issue, { status });
+      });
+    }
+  }
+
+  private renderCard(parent: HTMLElement, issue: Issue) {
+    const ws = this.ws;
+    this.rows.push(issue);
+    const live = ws.isLeaseActive(issue);
+    const c = parent.createDiv({ cls: "tl-card" + (issue.id === this.state.selected ? " is-selected" : "") + (live ? " is-live" : "") });
+    c.dataset.id = issue.id;
+    c.draggable = true;
+    c.addEventListener("dragstart", (e) => {
+      e.dataTransfer?.setData("text/x-sublinear-id", issue.id);
+      e.dataTransfer?.setData("text/plain", issue.id);
+      c.addClass("is-dragging");
+    });
+    c.addEventListener("dragend", () => c.removeClass("is-dragging"));
+    const top = c.createDiv({ cls: "tl-card-top" });
+    top.createSpan({ cls: "tl-row-id tl-mono", text: issue.id });
+    top.createDiv({ cls: "tl-spacer" });
+    const star = starIcon(top, issue.important);
+    star.onclick = (e) => (e.stopPropagation(), this.set(issue, { important: !issue.important }));
+    if (live) avatar(top, issue.claimedBy, { live: true, size: 18 });
+    else if (issue.agent) avatar(top, `agent:${issue.agent}`, { size: 18 });
+    c.createDiv({ cls: "tl-card-title", text: issue.title });
+    const foot = c.createDiv({ cls: "tl-card-foot" });
+    this.projectPill(foot, issue);
+    this.weekPill(foot, issue);
+    if (issue.due && !ws.isClosed(issue)) this.duePill(foot, issue.due);
+    const prog = ws.progress(issue);
+    if (prog.total) foot.createSpan({ cls: "tl-mini-progress", text: `${prog.done}/${prog.total}` });
+    if (issue.comments.length) {
+      const m = foot.createSpan({ cls: "tl-meta-icon" });
+      setIcon(m, "message-square");
+      m.createSpan({ text: String(issue.comments.length) });
+    }
+    for (const l of issue.labels.slice(0, 2)) labelChip(foot, l, ws.config.labels.find((x) => x.name === l)?.color);
+    if (!foot.childElementCount) foot.remove();
+    c.onclick = (e) => {
+      if (e.metaKey || e.ctrlKey) this.plugin.openPath(issue.path);
+      else this.select(issue.id);
+    };
+    c.oncontextmenu = (e) => (e.preventDefault(), this.rowMenu(issue, e));
   }
 
   private renderActivityFeed(content: HTMLElement) {
@@ -425,6 +553,7 @@ export class SublinearView extends ItemView {
       inbox: ["Nothing needs you right now.", "Work your agents finish, and questions they ask, show up here."],
       week: ["Nothing planned for this week.", "Press C to add a task, plan from the Backlog with W, or ask your agent to plan your week."],
       backlog: ["The backlog is empty.", "Issues without a week land here."],
+      all: ["No issues yet.", "Press C to add one, or ask your agent to set up your projects."],
     };
     const [a, b] = msg[this.state.scope] ?? ["No open issues in this project.", "Press C to add one."];
     e.createDiv({ text: a });
@@ -511,6 +640,20 @@ export class SublinearView extends ItemView {
       { key: "review", title: "In Review", items: by("review") },
       { key: "todo", title: "Todo", items: by("todo") },
       { key: "closed", title: "Done", items: closed, collapsed: true },
+    ];
+  }
+
+  /** Every issue in every project (and none), by status. */
+  private allSections(): Section[] {
+    const ws = this.ws;
+    const all = ws.all();
+    const by = (t: string) => ws.sort(all.filter((i) => ws.statusType(i.status) === t));
+    const closed = all.filter((i) => ws.isClosed(i)).sort((a, b) => (b.completedAt ?? b.updated).localeCompare(a.completedAt ?? a.updated));
+    return [
+      { key: "doing", title: "In Progress", items: by("doing") },
+      { key: "review", title: "In Review", items: by("review") },
+      { key: "todo", title: "Todo", items: by("todo"), hint: "planned and backlog" },
+      { key: "closed", title: "Done and canceled", items: closed, collapsed: true },
     ];
   }
 
@@ -810,6 +953,9 @@ export class SublinearView extends ItemView {
         return;
       case "c":
         return (handled(), this.plugin.openCreate(this.defaults()));
+      case "v":
+        if (this.state.scope === "activity") return;
+        return (handled(), this.setLayout(this.state.layout === "list" ? "board" : "list"));
       case "/":
         handled();
         this.mainEl.querySelector<HTMLInputElement>(".tl-filter")?.focus();

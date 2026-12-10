@@ -161,7 +161,7 @@ export default class SublinearPlugin extends Plugin {
   async revealIssue(id: string) {
     const issue = this.ws.get(id);
     if (!issue) return;
-    const scope: Scope = issue.project ? `project:${issue.project}` : issue.week ? "week" : this.ws.isBacklog(issue) ? "backlog" : "week";
+    const scope: Scope = issue.project ? `project:${issue.project}` : issue.week ? "week" : this.ws.isBacklog(issue) ? "backlog" : "all";
     await this.activateView(scope, id);
   }
 
@@ -345,6 +345,15 @@ export default class SublinearPlugin extends Plugin {
     this.addCommand({ id: "open-activity", name: "Open activity (review agent work)", callback: () => this.activateView("activity") });
     this.addCommand({ id: "open-week", name: "Open this week", callback: () => this.activateView("week") });
     this.addCommand({ id: "open-backlog", name: "Open backlog", callback: () => this.activateView("backlog") });
+    this.addCommand({ id: "open-everything", name: "Open everything (all issues)", callback: () => this.activateView("all") });
+    this.addCommand({
+      id: "toggle-board",
+      name: "Toggle list / board",
+      callback: async () => {
+        const v = await this.activateView();
+        v.setLayout(v.state.layout === "board" ? "list" : "board");
+      },
+    });
     this.addCommand({
       id: "open-project",
       name: "Open project…",
