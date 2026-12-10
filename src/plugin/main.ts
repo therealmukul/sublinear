@@ -151,8 +151,7 @@ export default class SublinearPlugin extends Plugin {
     }
     await this.app.workspace.revealLeaf(leaf);
     const view = leaf.view as SublinearView;
-    if (scope) view.setScope(scope);
-    if (selected !== undefined) view.select(selected);
+    if (scope || selected !== undefined) await view.goTo(scope, selected ?? (scope ? undefined : view.state.selected));
     else view.render();
     return view;
   }

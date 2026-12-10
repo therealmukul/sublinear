@@ -153,6 +153,9 @@ The sidebar has five places and your projects:
   to close; `j`/`k` move to the next issue). It shows only the properties that are set, as chips, plus *Add* for the rest. The description with
   live checkboxes, comments, and the activity log behind a toggle. Banners show when an agent is working on
   it, when it's delegated, or when it's waiting for your review (*Approve* / *Request changes*).
+- **Back and forward:** moving between places, changing weeks, and opening an issue are recorded in the pane's
+  history, so the mouse back/forward buttons, `⌘[` / `⌘]` (`Ctrl+Alt+←/→` on Windows and Linux) and the arrows in
+  the tab header step through them like they do through notes. Back from an open issue closes it.
 - **Quick add** in the create modal: `Review RFC #review +payments due:thu week:this !`.
 - **Keyboard:** `c` create · `j/k` move · `w` this week / back to backlog · `n` next week · `b` backlog ·
   `u` due date · `i` important · `s` status · `p` project · `l` labels · `d` delegate to an agent ·
