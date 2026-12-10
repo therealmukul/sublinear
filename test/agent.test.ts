@@ -58,6 +58,10 @@ describe("sublinear CLI", () => {
     expect(wsOut).toContain("- Link: [Payments dashboard](https://grafana.example.com/d/pay)");
     expect(wsOut).toContain("On-call handoff is Mondays.");
     expect(wsOut).toContain("- **Projects:** Stripe v3 (api)");
+    const full = JSON.parse(tl(["project", "show", "api", "--full", "--json"]));
+    expect(full.markdown).toContain("## Issues (");
+    expect(full.issues.every((i: any) => "description" in i)).toBe(true);
+    expect(JSON.parse(tl(["project", "show", "api", "--json"])).issues.every((i: any) => !("description" in i))).toBe(true);
     expect(() => tl(["call", "add_context", '{"project":"api","workstream":"payments","note":"x"}'])).toThrow(/exactly one/);
   });
 

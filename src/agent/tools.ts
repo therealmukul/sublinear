@@ -1,4 +1,4 @@
-import { buildContext, buildProjectContext, buildWorkstreamContext, type LinkResolver } from "../core/context";
+import { buildContext, buildProjectContext, buildWorkstreamContext, scopeIssues, type LinkResolver } from "../core/context";
 import { cycleEnd, cycleLabel, dueLabel, parseDue, resolveCycle, ymd } from "../core/dates";
 import { checklistProgress } from "../core/markdown";
 import { parseQuickAdd, resolveAssignee } from "../core/quickadd";
@@ -142,6 +142,14 @@ function planFields(ws: Workspace, a: Record<string, any>): Pick<IssuePatch, "cy
   if (a.cycle !== undefined) out.cycle = a.cycle === "" ? undefined : resolveCycle(a.cycle, ws.now());
   if (a.due !== undefined) out.due = a.due === "" ? undefined : parseDue(a.due, ws.now());
   return out;
+}
+
+const FULL = S.bool("Include every issue (closed too) with description, checklist, dependencies and recent comments");
+const LIMIT = S.num("Full mode: max issues to include (default 50). Open issues come first.");
+
+/** Issues covered by a project/workstream briefing, as JSON (full detail in full mode). */
+function scopeJson(ws: Workspace, filter: { project?: string; workstream?: string }, a: Record<string, any>) {
+  return scopeIssues(ws, filter, { full: a.full, limit: a.limit }).issues.map((i) => issueJson(ws, i, !!a.full));
 }
 
 // ───────────────────────────── tools ─────────────────────────────
@@ -627,23 +635,23 @@ export const TOOLS: ToolDef[] = [
   {
     name: "sublinear_project",
     description:
-      "Everything known about one project: description, its links (Google Docs, Sheets, tickets, threads), the free-form context notes the user keeps for it, linked [[notes]] from the vault, and its open issues. Read this before planning or doing work in a project.",
-    inputSchema: obj({ project: S.str("Project slug or name") }, ["project"]),
+      "Everything known about one project: description, its links (Google Docs, Sheets, tickets, threads), the free-form context notes the user keeps for it, linked [[notes]] from the vault, and its open issues (one line each). With full: true, every issue including closed ones, each with its description, checklist, dependencies and recent comments — the whole project in one call. Read this before planning or doing work in a project.",
+    inputSchema: obj({ project: S.str("Project slug or name"), full: FULL, limit: LIMIT }, ["project"]),
     async run({ ws, resolve }, a) {
       const slug = ws.resolveProject(a.project);
-      const md = await buildProjectContext(ws, slug, { resolve });
-      return { text: md, data: { ...ws.project(slug)!, markdown: md } };
+      const md = await buildProjectContext(ws, slug, { resolve, full: a.full, limit: a.limit });
+      return { text: md, data: { ...ws.project(slug)!, issues: scopeJson(ws, { project: slug }, a), markdown: md } };
     },
   },
   {
     name: "sublinear_workstream",
     description:
-      "Everything known about one workstream: description, its links (runbooks, dashboards, docs, channels), the free-form context notes the user keeps for it, linked [[notes]] from the vault, its projects and open issues. Read this before planning or doing work in a workstream.",
-    inputSchema: obj({ workstream: S.str("Workstream slug or name") }, ["workstream"]),
+      "Everything known about one workstream: description, its links (runbooks, dashboards, docs, channels), the free-form context notes the user keeps for it, linked [[notes]] from the vault, its projects and open issues (one line each). With full: true, every issue in the workstream and its projects, closed ones included, with descriptions, checklists, dependencies and recent comments. Read this before planning or doing work in a workstream.",
+    inputSchema: obj({ workstream: S.str("Workstream slug or name"), full: FULL, limit: LIMIT }, ["workstream"]),
     async run({ ws, resolve }, a) {
       const slug = ws.resolveWorkstream(a.workstream);
-      const md = await buildWorkstreamContext(ws, slug, { resolve });
-      return { text: md, data: { ...ws.workstream(slug)!, markdown: md } };
+      const md = await buildWorkstreamContext(ws, slug, { resolve, full: a.full, limit: a.limit });
+      return { text: md, data: { ...ws.workstream(slug)!, issues: scopeJson(ws, { workstream: slug }, a), markdown: md } };
     },
   },
   {

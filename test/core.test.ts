@@ -410,8 +410,36 @@ describe("workstreams, projects and planning", () => {
     expect(md).toContain("- Google Doc: Runbook — https://docs.google.com/document/d/run");
     expect(md).toContain("Finance freeze starts Dec 15.");
     const full = await buildWorkstreamContext(ws, "payments");
+    expect(full).toContain("sublinear workstream show payments --full");
     expect(full).toContain("- **Projects:** Stripe v3 (stripe)");
     expect(full).toContain(`- ${i.id} [`);
+  });
+
+  it("writes out every issue in full mode, open first, with a limit", async () => {
+    const { ws, c } = await planned();
+    const a = await ws.create({ title: "Write plan", project: "stripe", priority: 1, description: "Draft it.\n\n- [x] outline\n- [ ] rollout" }, "mukul");
+    await ws.comment(a.id, "Include rollback", "mukul");
+    const b = await ws.create({ title: "Spike webhooks", project: "stripe" }, "mukul");
+    c.advance(60_000);
+    await ws.update(b.id, { status: "Done" }, "mukul");
+    const d = await ws.create({ title: "Old idea", project: "stripe", blockedBy: [a.id] }, "mukul");
+
+    const short = await buildProjectContext(ws, "stripe");
+    expect(short).toContain("## Open issues (2 open · 1 done)");
+    expect(short).not.toContain("Spike webhooks");
+
+    const full = await buildProjectContext(ws, "stripe", { full: true });
+    expect(full).toContain("## Issues (2 open · 1 done · 0 canceled)");
+    expect(full).toMatch(new RegExp(`### ${a.id} · Write plan\\n\\nTodo · Urgent[^\\n]*\\nchecklist 1/2\\n\\nDraft it\\.`));
+    expect(full).toContain("- **mukul** · ");
+    expect(full).toContain(`blocked by ${a.id} ⛔`);
+    expect(full.indexOf(d.id)).toBeLessThan(full.indexOf("## Closed issues"));
+    expect(full).toMatch(new RegExp(`## Closed issues\\n\\n### ${b.id} · Spike webhooks\\n\\nDone · No priority · closed 2026-12-08`));
+
+    const capped = await buildProjectContext(ws, "stripe", { full: true, limit: 1 });
+    expect(capped).toContain(`### ${a.id}`);
+    expect(capped).not.toContain(`### ${d.id}`);
+    expect(capped).toContain("…and 2 more issues not shown");
   });
 
   it("puts workstream and project background in the agent context", async () => {

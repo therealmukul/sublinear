@@ -24,7 +24,9 @@ Each project and workstream also has a **context space**: links (Google Docs,
 Sheets, tickets, runbooks, dashboards, Slack threads) and free-form notes the
 user dumps there. Read it with `sublinear project show <slug>` or
 `sublinear workstream show <slug>` before planning or doing work there (issue
-briefs from `sublinear context` include both).
+briefs from `sublinear context` include both). Add `--full` (MCP: `full: true`)
+when you need the whole picture in one call, e.g. "catch me up on the Stripe
+project" or a project status write-up; it caps at 50 issues (`--limit n`).
 
 Run `sublinear projects` before filing anything so you use real slugs. If
 something clearly belongs to a new project or workstream, ask before creating one.
@@ -53,6 +55,7 @@ sublinear report --since 7d --ws payments
 
 # "Save this doc / note for the Stripe project" — the context space
 sublinear project show stripe-v3                     # description, links, notes, open issues
+sublinear project show stripe-v3 --full              # + every issue (closed too) with description & comments
 sublinear project link stripe-v3 https://docs.google.com/… --title "Cutover plan"
 sublinear project note stripe-v3 "Decided: dual-write for two weeks (from today's sync)"
 sublinear project unlink stripe-v3 https://docs.google.com/…

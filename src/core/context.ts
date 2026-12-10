@@ -132,36 +132,57 @@ export async function buildContext(
   return out.join("\n");
 }
 
+export interface ScopeContextOpts {
+  resolve?: LinkResolver;
+  /**
+   * Include every issue (closed ones too) with its description, checklist,
+   * dependencies and recent comments, instead of one line per open issue.
+   */
+  full?: boolean;
+  /** Max issues written out in full mode (default 50). */
+  limit?: number;
+}
+
+const OPEN_TYPES = ["backlog", "unstarted", "started", "review"] as const;
+const FULL_DESC_CHARS = 1500;
+const FULL_CLOSED_DESC_CHARS = 400;
+const FULL_COMMENT_CHARS = 500;
+const FULL_COMMENTS = 3;
+
 /** Everything in a project's context space, as markdown for an agent or a human. */
-export async function buildProjectContext(
-  ws: Workspace,
-  slug: string,
-  opts: { resolve?: LinkResolver } = {},
-): Promise<string> {
+export async function buildProjectContext(ws: Workspace, slug: string, opts: ScopeContextOpts = {}): Promise<string> {
   const p = ws.project(ws.resolveProject(slug))!;
   const w = p.workstream ? ws.workstream(p.workstream) : undefined;
-  const open = ws.query({ project: p.slug, statusType: ["backlog", "unstarted", "started", "review"] });
   return scopeContext(ws, "project", p, [
     ["Status", p.status],
     ["Workstream", w?.name ?? p.workstream],
     ["Target", p.target ? `${p.target} (${dueLabel(p.target, ws.now())})` : undefined],
     ["Lead", p.lead],
-  ], open, ws.stats({ project: p.slug }).completed, opts);
+  ], { project: p.slug }, opts);
 }
 
 /** Everything in a workstream's context space, plus its projects and open issues. */
-export async function buildWorkstreamContext(
-  ws: Workspace,
-  slug: string,
-  opts: { resolve?: LinkResolver } = {},
-): Promise<string> {
+export async function buildWorkstreamContext(ws: Workspace, slug: string, opts: ScopeContextOpts = {}): Promise<string> {
   const w = ws.workstream(ws.resolveWorkstream(slug))!;
   const projects = ws.projectsIn(w.slug).filter((p) => !["completed", "canceled"].includes(p.status));
-  const open = ws.query({ workstream: w.slug, statusType: ["backlog", "unstarted", "started", "review"] });
   return scopeContext(ws, "workstream", w, [
     ["Status", w.status],
     ["Projects", projects.map((p) => `${p.name} (${p.slug})`).join(", ") || undefined],
-  ], open, ws.stats({ workstream: w.slug }).completed, opts);
+  ], { workstream: w.slug }, opts);
+}
+
+/** The issues a project/workstream briefing covers, honouring full and limit. */
+export function scopeIssues(
+  ws: Workspace,
+  filter: { project?: string; workstream?: string },
+  opts: Pick<ScopeContextOpts, "full" | "limit"> = {},
+): { issues: Issue[]; total: number } {
+  const all = opts.full ? ws.query(filter) : ws.query({ ...filter, statusType: [...OPEN_TYPES] });
+  if (!opts.full) return { issues: all, total: all.length };
+  // Open work first, then closed work, most recently finished first.
+  const open = all.filter((i) => !ws.isClosed(i));
+  const closed = all.filter((i) => ws.isClosed(i)).sort((a, b) => (b.completedAt ?? b.updated).localeCompare(a.completedAt ?? a.updated));
+  return { issues: [...open, ...closed].slice(0, Math.max(0, opts.limit ?? 50)), total: all.length };
 }
 
 async function scopeContext(
@@ -169,9 +190,8 @@ async function scopeContext(
   kind: "project" | "workstream",
   s: { slug: string; name: string; description: string; links: string[]; context: string; path: string },
   meta: [string, string | undefined][],
-  open: Issue[],
-  done: number,
-  opts: { resolve?: LinkResolver },
+  filter: { project?: string; workstream?: string },
+  opts: ScopeContextOpts,
 ): Promise<string> {
   const out: string[] = [`# ${s.name}`, ""];
   for (const [k, v] of [["Slug", s.slug], ...meta, ["File", s.path]] as [string, string | undefined][]) if (v) out.push(`- **${k}:** ${v}`);
@@ -190,10 +210,64 @@ async function scopeContext(
     }
   }
 
-  out.push("", `## Open issues (${open.length} open · ${done} done)`, "");
-  for (const i of open) out.push(`- ${i.id} [${i.status}] ${i.title}${i.due ? ` — due ${i.due}` : ""}`);
-  if (!open.length) out.push("_None._");
-  return out.join("\n");
+  const stats = ws.stats(filter);
+  const openCount = stats.backlog + stats.unstarted + stats.started + stats.review;
+  const { issues, total } = scopeIssues(ws, filter, opts);
+
+  if (!opts.full) {
+    out.push("", `## Open issues (${openCount} open · ${stats.completed} done)`, "");
+    for (const i of issues) out.push(`- ${i.id} [${i.status}] ${i.title}${i.due ? ` — due ${i.due}` : ""}`);
+    if (!issues.length) out.push("_None._");
+    out.push("", `_Every issue with descriptions and comments: \`sublinear ${kind} show ${s.slug} --full\`._`);
+    return out.join("\n");
+  }
+
+  out.push("", `## Issues (${openCount} open · ${stats.completed} done · ${stats.canceled} canceled)`, "");
+  if (!issues.length) out.push("_None._");
+  let closedHeading = false;
+  for (const i of issues) {
+    const closed = ws.isClosed(i);
+    if (closed && !closedHeading) {
+      out.push("## Closed issues", "");
+      closedHeading = true;
+    }
+    out.push(...fullIssue(ws, i, kind, closed), "");
+  }
+  if (total > issues.length)
+    out.push(`_…and ${total - issues.length} more issue${total - issues.length === 1 ? "" : "s"} not shown. Raise the limit with \`--limit ${total}\` (MCP: \`limit: ${total}\`)._`);
+  return out.join("\n").trimEnd();
+}
+
+/** One issue, written out for a full project/workstream briefing. */
+function fullIssue(ws: Workspace, i: Issue, kind: "project" | "workstream", closed: boolean): string[] {
+  const now = ws.now();
+  const facts = [
+    i.status,
+    PRIORITY_LABELS[i.priority],
+    i.assignee ? `@${i.assignee}` : undefined,
+    kind === "workstream" && i.project ? `project ${ws.project(i.project)?.name ?? i.project}` : undefined,
+    i.cycle ? `week ${i.cycle}${i.cycle === ws.currentCycle() ? " (this week)" : ""}` : undefined,
+    i.due && !closed ? `due ${i.due} (${dueLabel(i.due, now)})` : undefined,
+    closed && i.completedAt ? `closed ${i.completedAt.slice(0, 10)}` : undefined,
+    i.labels.length ? i.labels.map((l) => `#${l}`).join(" ") : undefined,
+    ws.isLeaseActive(i) ? `claimed by ${i.claimedBy}` : undefined,
+  ].filter(Boolean);
+  const out = [`### ${i.id} · ${i.title}`, "", facts.join(" · ")];
+  const cl = checklistProgress(i.description);
+  const rel = [
+    cl.total ? `checklist ${cl.done}/${cl.total}` : "",
+    i.parent ? `sub-issue of ${i.parent}` : "",
+    i.blockedBy.length ? `blocked by ${i.blockedBy.join(", ")}${ws.isBlocked(i) ? " ⛔" : ""}` : "",
+    i.links.length ? `links: ${i.links.map((l) => parseLink(l).url).join(" · ")}` : "",
+  ].filter(Boolean);
+  if (rel.length) out.push(rel.join(" · "));
+  if (i.description) out.push("", truncate(i.description, closed ? FULL_CLOSED_DESC_CHARS : FULL_DESC_CHARS));
+  if (!closed && i.comments.length) {
+    const recent = i.comments.slice(-FULL_COMMENTS);
+    out.push("", `Comments${i.comments.length > recent.length ? ` (last ${recent.length} of ${i.comments.length})` : ""}:`);
+    for (const c of recent) out.push(`- **${c.author}** · ${c.at}: ${truncate(c.body, FULL_COMMENT_CHARS).replace(/\n+/g, " ")}`);
+  }
+  return out;
 }
 
 /** A short prompt a human can paste into (or launch) a coding agent. */

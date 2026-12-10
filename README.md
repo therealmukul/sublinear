@@ -200,12 +200,16 @@ sublinear plan SL-4 SL-9 [--cycle next] [--due fri]
 sublinear report [--standup] [--since 7d] [--ws w]
 sublinear workstream add "<name>" [--slug s] [-d desc]
 sublinear project add "<name>" [--slug s] [--ws w] [--target date] [-d desc]
-sublinear project|workstream show <slug> | note <slug> "text"|- | link <slug> <url> [--title t] | unlink <slug> <url>
+sublinear project|workstream show <slug> [--full] [--limit n] | note <slug> "text"|- | link <slug> <url> [--title t] | unlink <slug> <url>
 sublinear next [--claim] [--ws w] | claim SL-12 | heartbeat SL-12 | release SL-12
 sublinear note SL-12 "…" | check SL-12 <n|text> | comment SL-12 "…"
 sublinear done SL-12 --summary "…" [--link url] [--complete]
 sublinear setup --vault <path> | init | skill | mcp | tools
 ```
+
+`project show` / `workstream show` give the description, links, context notes and a line per open issue. `--full`
+adds every issue, closed ones included, with its description, checklist, dependencies and last few comments (up to
+50 issues, open first; change with `--limit`).
 
 Dates: `today`, `tomorrow`, `fri`, `next mon`, `+3d`, `+2w`, `eow`, `eom`, `12/15`, `2026-12-15`.
 Weeks: `this`, `next`, `last`, `+2`, `2026-W50`. Add `--json` to any command for structured output. Exit codes:
