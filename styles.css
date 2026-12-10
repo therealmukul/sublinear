@@ -6,6 +6,7 @@
   --tl-accent: var(--interactive-accent);
   --tl-urgent: #f2994a;
   --tl-live: #4cb782;
+  --tl-agent: #8b5cf6;
   --tl-row-h: 36px;
   --tl-border: var(--background-modifier-border);
   --tl-hover: var(--background-modifier-hover);
@@ -23,6 +24,7 @@
 .tl-embed,
 .tl-create-modal,
 .tl-setup-modal {
+  --tl-agent: #8b5cf6;
   --tl-urgent: #f2994a;
   --tl-live: #4cb782;
   --tl-border: var(--background-modifier-border);
@@ -373,3 +375,74 @@
 .tl-chip-label { padding: 0 3px; border: none; }
 .tl-chip-link span:not(.tl-chip-icon):not(.tl-chip-x) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tl-chip-btn.is-set { border-color: color-mix(in srgb, var(--tl-accent) 45%, transparent); }
+
+/* ── activity: who did what, and agent work to review ── */
+.tl-who {
+  display: inline-flex; align-items: center; height: 16px; padding: 0 5px; border-radius: 4px;
+  font-size: 10px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; flex-shrink: 0;
+}
+.tl-who.is-agent { color: var(--tl-agent); background: color-mix(in srgb, var(--tl-agent) 14%, transparent); }
+.tl-who.is-person { color: var(--text-muted); background: var(--background-modifier-hover); }
+.tl-new-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tl-agent); flex-shrink: 0; }
+
+.tl-activity-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--tl-border); }
+.tl-seg { display: inline-flex; border: 1px solid var(--tl-border); border-radius: var(--tl-radius); overflow: hidden; }
+.tl-seg button {
+  background: transparent; box-shadow: none; border: none; border-radius: 0;
+  padding: 3px 10px; height: 26px; font-size: 12px; color: var(--text-muted); cursor: pointer;
+}
+.tl-seg button + button { border-left: 1px solid var(--tl-border); }
+.tl-seg button.is-active { background: var(--background-modifier-active-hover); color: var(--text-normal); font-weight: 500; }
+
+.tl-feed { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 40px; }
+.tl-feed-intro { font-size: 12px; }
+.tl-feed-day { display: flex; align-items: baseline; gap: 10px; margin-top: 8px; font-weight: 600; font-size: 13px; }
+.tl-feed-day .tl-muted { font-weight: 400; font-size: 11.5px; }
+.tl-feed-card { border: 1px solid var(--tl-border); border-radius: 8px; overflow: hidden; }
+.tl-feed-card.has-unreviewed { border-color: color-mix(in srgb, var(--tl-agent) 45%, var(--tl-border)); }
+.tl-feed-card.is-selected { box-shadow: 0 0 0 1px var(--tl-accent); }
+.tl-feed-head {
+  display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 10px;
+  background: var(--background-secondary); border-bottom: 1px solid var(--tl-border); cursor: pointer;
+}
+.tl-feed-head:hover { background: var(--tl-hover); }
+.tl-feed-head .tl-row-id { width: auto; }
+.tl-feed-title { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-unreviewed-pill {
+  font-size: 11px; font-weight: 600; color: var(--tl-agent); white-space: nowrap;
+  border: 1px solid color-mix(in srgb, var(--tl-agent) 40%, transparent); border-radius: 999px; padding: 0 7px; height: 20px;
+  display: inline-flex; align-items: center;
+}
+.tl-review-btn { color: var(--text-normal); }
+.tl-feed-events { display: flex; flex-direction: column; }
+.tl-feed-event { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; border-left: 3px solid transparent; position: relative; }
+.tl-feed-event + .tl-feed-event { border-top: 1px solid var(--tl-border); }
+.tl-feed-event.is-agent { background: color-mix(in srgb, var(--tl-agent) 4%, transparent); }
+.tl-feed-event.is-unreviewed { border-left-color: var(--tl-agent); background: color-mix(in srgb, var(--tl-agent) 9%, transparent); }
+.tl-feed-event > .tl-avatar { margin-top: 1px; }
+.tl-feed-event > .tl-new-dot { margin-top: 6px; }
+.tl-feed-time { width: 64px; flex-shrink: 0; white-space: nowrap; font-size: 11px; padding-top: 2px; font-variant-numeric: tabular-nums; }
+.tl-feed-time.is-dated { width: 118px; }
+.tl-feed-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.tl-feed-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; }
+.tl-feed-actor { font-weight: 600; }
+.tl-feed-text { color: var(--text-normal); overflow-wrap: anywhere; }
+.tl-feed-comment {
+  font-size: 13px; line-height: 1.5; padding: 4px 10px; border-left: 2px solid var(--tl-border);
+  max-height: 260px; overflow-y: auto;
+}
+.tl-feed-comment > :first-child { margin-top: 0; }
+.tl-feed-comment > :last-child { margin-bottom: 0; }
+.tl-feed-more { align-self: center; margin-top: 6px; }
+.tl-empty-icon svg { width: 28px; height: 28px; color: var(--text-faint); }
+
+.tl-banner-unreviewed { border-color: color-mix(in srgb, var(--tl-agent) 45%, transparent); background: color-mix(in srgb, var(--tl-agent) 7%, transparent); }
+.tl-banner-unreviewed .tl-banner-icon { color: var(--tl-agent); }
+.tl-page-banner { margin: 10px 14px 0; }
+.tl-comment.is-unreviewed { border-color: color-mix(in srgb, var(--tl-agent) 50%, transparent); }
+.tl-activity-row.is-unreviewed { color: var(--text-normal); }
+.tl-activity-row.is-unreviewed .tl-activity-text { color: var(--text-normal); font-weight: 500; }
+.tl-statusbar-review { cursor: pointer; color: var(--tl-agent, #8b5cf6); }
+@container tl (max-width: 700px) {
+  .tl-feed-time { display: none; }
+}

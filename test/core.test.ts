@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { activityFeed, reviewCount, reviewQueue } from "../src/core/activity";
 import { buildIssueContext, buildProjectContext } from "../src/core/context";
 import { formatLink, linkKind, parseLink } from "../src/core/links";
 import { parseDue, parseSince, resolveWeek, weekOf, weekStart, ymd } from "../src/core/dates";
@@ -137,6 +138,18 @@ Second
     expect(p.notes).toBe("Move billing over.\n\n### 2026-12-08 · mukul\nUse the [[Design]] doc.");
     expect(parseProject(serializeProject(p), p.path)).toEqual(p);
     expect(serializeProject(p)).not.toContain("status:");
+  });
+
+  it("round-trips a project's activity log and leaves prose under an Activity heading alone", () => {
+    const src =
+      "---\nname: API\n---\n\n# API\n\nNotes here.\n\n## Activity\n\n- 2026-12-08T10:00:00.000Z · mukul · Created project\n- 2026-12-08T11:00:00.000Z · agent:claude · Added link https://x\n";
+    const p = parseProject(src, "projects/api.md");
+    expect(p.notes).toBe("Notes here.");
+    expect(p.activity.map((a) => a.actor)).toEqual(["mukul", "agent:claude"]);
+    expect(serializeProject(p)).toBe(src);
+    const prose = parseProject("---\nname: API\n---\n# API\n\n## Activity\n\nWe ran a workshop.\n", "projects/api.md");
+    expect(prose.activity).toEqual([]);
+    expect(prose.notes).toBe("## Activity\n\nWe ran a workshop.");
   });
 
   it("folds v1 projects and workstreams into the new project shape", () => {
@@ -434,5 +447,55 @@ describe("projects and planning", () => {
     expect(parseLink("https://github.com/a/b/pull/3")).toEqual({ url: "https://github.com/a/b/pull/3", title: undefined, kind: "GitHub PR" });
     expect(linkKind("https://example.com")).toBe("Link");
     expect(formatLink("https://x", "A [b]")).toBe("[A  b](https://x)");
+  });
+});
+
+describe("activity and review", () => {
+  async function busy() {
+    const f = await fresh();
+    const { ws, c } = f;
+    await ws.upsertProject("stripe", { name: "Stripe v3", notes: "Migrate billing." }, "mukul");
+    const a = await ws.create({ title: "Write plan", project: "stripe", agent: "claude" }, "mukul");
+    c.advance(60_000);
+    await ws.start(a.id, "agent:claude");
+    await ws.comment(a.id, "Drafted the outline", "agent:claude");
+    c.advance(60_000);
+    await ws.upsertProject("stripe", { link: "https://docs.google.com/document/d/1", title: "Plan" }, "agent:claude");
+    c.advance(60_000);
+    const b = await ws.create({ title: "Unrelated", agent: "codex" }, "mukul");
+    await ws.start(b.id, "agent:codex");
+    return { ...f, a, b };
+  }
+
+  it("merges issue and project activity, newest first, and tells people from agents", async () => {
+    const { ws, a, b } = await busy();
+    const feed = activityFeed(ws);
+    expect(feed[0].key).toBe(b.id);
+    expect(feed.filter((e) => e.key === b.id).map((e) => [e.actor, e.agent])).toContainEqual(["agent:codex", true]);
+    expect(feed.map((e) => e.at)).toEqual([...feed.map((e) => e.at)].sort().reverse());
+    expect(feed.find((e) => e.type === "comment")).toMatchObject({ key: a.id, text: "Drafted the outline", agent: true, reviewed: false });
+    expect(feed.find((e) => e.key === "project:stripe" && e.agent)).toMatchObject({ text: "Added link Plan (https://docs.google.com/document/d/1)" });
+    expect(activityFeed(ws, { who: "people" }).every((e) => !e.agent && e.reviewed)).toBe(true);
+    expect(activityFeed(ws, { project: "stripe" }).some((e) => e.key === b.id)).toBe(false);
+    expect(activityFeed(ws, { since: "2026-12-08T10:02:30.000Z" }).map((e) => e.key)).toEqual([b.id, b.id, b.id]);
+  });
+
+  it("keeps agent work unreviewed until a person marks it reviewed", async () => {
+    const { ws, fs, c, a, b } = await busy();
+    expect(reviewQueue(ws).map((i) => i.key)).toEqual([b.id, "project:stripe", a.id]);
+    await expect(ws.markReviewed([a.id], "agent:claude")).rejects.toThrow(/Only the user/);
+    await ws.markReviewed([a.id, "project:stripe"], "mukul");
+    expect(reviewQueue(ws).map((i) => i.key)).toEqual([b.id]);
+    expect(JSON.parse(fs.files.get("reviewed.json")!).reviewed[a.id]).toBe(ws.now().toISOString());
+    // New agent work after the review shows up again; the user's own doesn't.
+    c.advance(1000);
+    await ws.comment(a.id, "LGTM", "mukul");
+    expect(reviewQueue(ws).map((i) => i.key)).toEqual([b.id]);
+    await ws.comment(a.id, "Added rollback steps", "agent:claude");
+    expect(reviewQueue(ws).find((i) => i.key === a.id)!.events.map((e) => e.text)).toEqual(["Added rollback steps"]);
+    expect(reviewCount(ws)).toEqual({ events: 3, items: 2 }); // codex: status + started; claude: the comment
+    // Review state survives a reload.
+    await ws.load();
+    expect(reviewCount(ws).items).toBe(2);
   });
 });

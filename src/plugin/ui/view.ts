@@ -5,6 +5,8 @@ import { summaryOf } from "../../core/markdown";
 import type { IssuePatch } from "../../core/store";
 import type { Issue, Project } from "../../core/types";
 import type SublinearPlugin from "../main";
+import { activityFeed, projectKey, reviewCount, type Who } from "../../core/activity";
+import { renderActivity, type ActivityMode } from "./activity";
 import { IssueDetail } from "./detail";
 import { avatar, displayName, labelChip, relTime, starIcon, statusIcon } from "./icons";
 import { agentMenu, dueMenu, labelMenu, projectMenu, PromptModal, statusMenu } from "./pickers";
@@ -12,7 +14,7 @@ import { agentMenu, dueMenu, labelMenu, projectMenu, PromptModal, statusMenu } f
 export const VIEW_TYPE = "sublinear-view";
 
 /** Where you are: three fixed places, plus one page per project. */
-export type Scope = "inbox" | "week" | "backlog" | `project:${string}`;
+export type Scope = "inbox" | "activity" | "week" | "backlog" | `project:${string}`;
 
 interface ViewState {
   scope: Scope;
@@ -20,6 +22,8 @@ interface ViewState {
   weekOffset: number;
   navCollapsed: boolean;
   selected?: string;
+  activityMode: ActivityMode;
+  activityWho: Who;
 }
 
 interface Section {
@@ -56,7 +60,9 @@ const LINK_ICONS: Record<string, string> = {
 };
 
 export class SublinearView extends ItemView {
-  state: ViewState = { scope: "week", weekOffset: 0, navCollapsed: false };
+  state: ViewState = { scope: "week", weekOffset: 0, navCollapsed: false, activityMode: "review", activityWho: "all" };
+  private activityLimit = 200;
+  private feedComp = new Component();
   private filter = "";
   /** Section keys toggled away from their default open/closed state. */
   private toggled = new Set<string>();
@@ -92,7 +98,7 @@ export class SublinearView extends ItemView {
   async setState(state: Partial<ViewState>, result: { history: boolean }) {
     this.state = { ...this.state, ...state };
     // Saved layouts from older versions may name views that no longer exist.
-    if (!["inbox", "week", "backlog"].includes(this.state.scope) && !this.state.scope?.startsWith("project:")) this.state.scope = "week";
+    if (!["inbox", "activity", "week", "backlog"].includes(this.state.scope) && !this.state.scope?.startsWith("project:")) this.state.scope = "week";
     if (this.detail) this.render();
     return super.setState(state, result);
   }
@@ -120,6 +126,7 @@ export class SublinearView extends ItemView {
 
   async onClose() {
     this.notesComp.unload();
+    this.feedComp.unload();
     this.detail?.destroy();
   }
 
@@ -224,6 +231,8 @@ export class SublinearView extends ItemView {
     };
     const needs = ws.needsYou(this.plugin.me);
     item("inbox", "inbox", "Inbox", needs.review.length + needs.questions.length, { accent: true });
+    const el = item("activity", "activity", "Activity", reviewCount(ws).events, { accent: true });
+    el.setAttr("aria-label", "Everything people and agents did. The count is agent work you haven't reviewed.");
     const today = ymd(ws.now());
     const overdue = ws.all().some((i) => !ws.isClosed(i) && i.due && i.due < today);
     item("week", "calendar-range", "Week", ws.query({ week: "this", statusType: ["todo", "doing", "review"] }).length, { accent: overdue });
@@ -282,7 +291,7 @@ export class SublinearView extends ItemView {
       const o = this.state.weekOffset;
       return o === 0 ? "This week" : o === 1 ? "Next week" : o === -1 ? "Last week" : weekLabel(this.shownWeek());
     }
-    return s === "inbox" ? "Inbox" : "Backlog";
+    return s === "inbox" ? "Inbox" : s === "activity" ? "Activity" : "Backlog";
   }
 
   private renderMain() {
@@ -340,13 +349,40 @@ export class SublinearView extends ItemView {
       if (!p) return void content.createDiv({ cls: "tl-empty", text: "This project no longer exists." });
       this.renderProjectHead(content, p);
       sections = this.projectSections(p);
-    } else if (this.state.scope === "inbox") sections = this.inboxSections();
+    } else if (this.state.scope === "activity") return this.renderActivityFeed(content);
+    else if (this.state.scope === "inbox") sections = this.inboxSections();
     else if (this.state.scope === "backlog") sections = this.backlogSections();
     else {
       this.renderWeekHead(content);
       sections = this.weekSections();
     }
     this.renderSections(content, sections);
+  }
+
+  private renderActivityFeed(content: HTMLElement) {
+    this.feedComp.unload();
+    this.feedComp = new Component();
+    this.feedComp.load();
+    const view = this;
+    renderActivity(
+      {
+        plugin: this.plugin,
+        mode: this.state.activityMode,
+        who: this.state.activityWho,
+        limit: this.activityLimit,
+        filter: this.filter,
+        selected: this.state.selected,
+        rows: this.rows,
+        setMode: (m) => ((view.state.activityMode = m), view.renderContent()),
+        setWho: (w) => ((view.state.activityWho = w), view.renderContent()),
+        showMore: () => ((view.activityLimit += 200), view.renderContent()),
+        selectIssue: (id) => view.select(id === view.state.selected ? undefined : id),
+        openProject: (slug) => view.setScope(`project:${slug}`),
+        mutate: (fn) => void view.mutate(fn),
+      },
+      content,
+      this.feedComp,
+    );
   }
 
   private matches(i: Issue): boolean {
@@ -522,6 +558,20 @@ export class SublinearView extends ItemView {
     const more = h.createEl("button", { cls: "tl-icon-btn clickable-icon", attr: { "aria-label": "Project settings" } });
     setIcon(more, "more-horizontal");
     more.onclick = (e) => this.projectMenu(p, e);
+
+    // Agent changes to this project (links, notes, settings) the user hasn't seen.
+    const unseen = activityFeed(ws, { key: projectKey(p.slug), unreviewed: true });
+    if (unseen.length) {
+      const b = content.createDiv({ cls: "tl-banner tl-banner-unreviewed tl-page-banner" });
+      setIcon(b.createSpan({ cls: "tl-banner-icon" }), "eye");
+      const t = b.createDiv({ cls: "tl-banner-text" });
+      t.createDiv({ text: `${unseen.length} agent change${unseen.length === 1 ? "" : "s"} to this project you haven't reviewed` });
+      t.createDiv({ cls: "tl-muted", text: unseen.slice(0, 3).map((e) => `${displayName(e.actor)}: ${e.text}`).join(" · ").slice(0, 220) });
+      const show = b.createEl("button", { text: "Review" });
+      show.onclick = () => ((this.state.activityMode = "review"), this.setScope("activity"));
+      const ok = b.createEl("button", { cls: "mod-cta", text: "Mark reviewed" });
+      ok.onclick = () => this.mutate(() => ws.markReviewed([projectKey(p.slug)], this.plugin.me));
+    }
 
     // Links: everything related, one click away.
     const links = content.createDiv({ cls: "tl-links" });

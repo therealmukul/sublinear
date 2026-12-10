@@ -1,3 +1,4 @@
+import { activityFeed, itemLabel, projectKey, reviewCount, reviewQueue, type FeedEvent, type Who } from "../core/activity";
 import { buildIssueContext, buildProjectContext, projectIssues, type LinkResolver } from "../core/context";
 import { dueLabel, resolveWeek, weekEnd, weekLabel, ymd } from "../core/dates";
 import { parseLink } from "../core/links";
@@ -10,7 +11,7 @@ import { OPEN_TYPES, type Issue, type Project } from "../core/types";
 /**
  * One tool registry, two front-ends: the `sublinear` CLI and the MCP server
  * both dispatch into these handlers, so agents get identical behaviour
- * whichever interface they use. Ten tools, each doing one obvious thing.
+ * whichever interface they use. Eleven tools, each doing one obvious thing.
  */
 export interface ToolCtx {
   ws: Workspace;
@@ -51,6 +52,55 @@ const obj = (properties: Record<string, unknown>, required: string[] = []): Json
 });
 
 // ───────────────────────────── formatting ─────────────────────────────
+
+const hhmm = (iso: string) => {
+  const d = new Date(iso);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const dayName = (iso: string) => new Date(iso).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+
+/** Group a newest-first feed by day, then by issue/project (most recently active first). */
+export function groupFeed(events: FeedEvent[]): { day: string; items: { key: string; events: FeedEvent[] }[] }[] {
+  const days: { day: string; items: { key: string; events: FeedEvent[] }[] }[] = [];
+  for (const e of events) {
+    const d = ymd(new Date(e.at));
+    let day = days[days.length - 1];
+    if (!day || day.day !== d) days.push((day = { day: d, items: [] }));
+    let item = day.items.find((i) => i.key === e.key);
+    if (!item) day.items.push((item = { key: e.key, events: [] }));
+    item.events.push(e);
+  }
+  return days;
+}
+
+/** The feed as text: by day, then by issue/project. Unreviewed agent work is marked. */
+export function feedText(events: FeedEvent[]): string {
+  const out: string[] = [];
+  for (const day of groupFeed(events)) {
+    out.push("", dayName(day.items[0].events[0].at));
+    for (const item of day.items) {
+      const first = item.events[0];
+      out.push(`  ${itemLabel(first)}${first.issue ? `  [${first.issue.status}]` : ""}${first.issue?.project ? `  +${first.issue.project}` : ""}`);
+      for (const e of item.events) {
+        const who = e.agent ? `🤖 ${e.actor}` : `👤 ${e.actor}`;
+        const what = e.type === "comment" ? `commented: ${e.text.replace(/\s+/g, " ").slice(0, 200)}${e.text.length > 200 ? "…" : ""}` : e.text;
+        out.push(`    ${hhmm(e.at)}  ${who}  ${what}${e.agent && !e.reviewed ? "   ← not reviewed" : ""}`);
+      }
+    }
+  }
+  return out.join("\n");
+}
+
+const eventJson = (e: FeedEvent) => ({
+  at: e.at,
+  actor: e.actor,
+  agent: e.agent,
+  type: e.type,
+  text: e.text,
+  issue: e.issue ? e.issue.id : null,
+  project: e.project ? e.project.slug : e.issue?.project ?? null,
+  reviewed: e.reviewed,
+});
 
 export function issueLine(ws: Workspace, i: Issue): string {
   const flags: string[] = [];
@@ -152,6 +202,7 @@ export const TOOLS: ToolDef[] = [
       const live = ws.all().filter((i) => ws.isLeaseActive(i));
       const tree = projectTree(ws);
       const backlog = ws.query({ backlog: true }).length;
+      const toReview = reviewCount(ws);
       const text = [
         `Sublinear · you are ${actor} · week ${w.week} (${weekLabel(w.week)})${w.week === ws.currentWeek() ? "" : " — not the current week"}`,
         ...lines(ws, "Planned", w.planned),
@@ -162,6 +213,9 @@ export const TOOLS: ToolDef[] = [
         ...(review.length ? lines(ws, "Waiting for the user's review", review) : []),
         ...(inbox.length ? lines(ws, "Comments waiting for you", inbox) : []),
         ...(live.length ? lines(ws, "Agents working now", live) : []),
+        ...(toReview.events
+          ? [`\nAgent work the user hasn't reviewed yet: ${toReview.events} update${toReview.events === 1 ? "" : "s"} on ${toReview.items} item${toReview.items === 1 ? "" : "s"} (sublinear activity --unreviewed)`]
+          : []),
         "",
         "Projects:",
         tree.text.replace(/^/gm, "  "),
@@ -181,6 +235,7 @@ export const TOOLS: ToolDef[] = [
           review: j(review),
           inbox: j(inbox),
           workingNow: j(live),
+          unreviewedAgentWork: toReview,
           projects: tree.data,
         },
       };
@@ -398,6 +453,61 @@ export const TOOLS: ToolDef[] = [
       return {
         text: markdown,
         data: { markdown, completed: ids(data.completed), inProgress: ids(data.inProgress), next: ids(data.next), overdue: ids(data.overdue) },
+      };
+    },
+  },
+  {
+    name: "sublinear_activity",
+    description:
+      "Everything that happened across issues and projects: who did what and when, people (👤) and agents (🤖) side by side, newest first. Agent work stays marked 'not reviewed' until the user reviews it, so the user keeps control and knows what agents did. Use it for 'what did the agents do today?', 'catch me up', or to walk the user through agent work they haven't reviewed. Only the user can mark work reviewed (reviewed), never an agent.",
+    inputSchema: obj({
+      since: S.str("Default 7d, or everything when unreviewed is set: yesterday, 24h, 7d, monday, 2026-12-01"),
+      project: S.str("Only this project, its sub-projects and their issues"),
+      id: S.str("Only this issue id (or project:<slug>)"),
+      who: { type: "string", enum: ["all", "agents", "people"], description: "Default all" },
+      unreviewed: S.bool("Only agent work the user hasn't reviewed yet"),
+      limit: S.num("Max events (default 100)"),
+      reviewed: S.strs("User only: mark agent work so far as reviewed on these issue ids / project slugs, or ['all']"),
+    }),
+    async run({ ws, actor }, a) {
+      if (a.reviewed?.length) {
+        const all = a.reviewed.some((r: string) => r.toLowerCase() === "all");
+        const keys: string[] = all
+          ? reviewQueue(ws, { project: a.project }).map((i) => i.key)
+          : a.reviewed.map((r: string) => {
+              const v = r.trim().replace(/^project:/, "");
+              if (ws.looksLikeId(v)) return ws.require(v).id;
+              return projectKey(ws.resolveProject(v));
+            });
+        if (!keys.length) return { text: "Nothing to review.", data: { reviewed: [] } };
+        await ws.markReviewed(keys, actor);
+        const left = reviewCount(ws);
+        return {
+          text: `Marked reviewed: ${keys.join(", ")}.${left.events ? ` Still to review: ${left.events} update(s) on ${left.items} item(s).` : " All agent work is reviewed."}`,
+          data: { reviewed: keys, remaining: left },
+        };
+      }
+      const id = a.id ? (a.id.startsWith("project:") ? projectKey(ws.resolveProject(a.id.slice(8))) : ws.require(a.id).id) : undefined;
+      const events = activityFeed(ws, {
+        since: a.since ?? (a.unreviewed || id ? undefined : "7d"),
+        project: a.project,
+        who: (a.who as Who) ?? "all",
+        unreviewed: !!a.unreviewed,
+        key: id,
+      });
+      const limit = a.limit ?? 100;
+      const shown = events.slice(0, limit);
+      const left = reviewCount(ws);
+      const head = a.unreviewed
+        ? left.events
+          ? `Agent work not yet reviewed by the user: ${left.events} update(s) on ${left.items} item(s).`
+          : "All agent work has been reviewed."
+        : `Activity${a.since ?? (id ? "" : " · last 7 days")} · ${events.length} event(s) · ${events.filter((e) => e.agent).length} by agents · ${left.events} agent update(s) not yet reviewed overall.`;
+      const more = events.length > shown.length ? `\n\n…${events.length - shown.length} older event(s) not shown (raise limit).` : "";
+      const hint = left.events && !a.unreviewed ? "\n\nThe user reviews agent work in Obsidian (Activity) or with `sublinear activity --unreviewed`." : "";
+      return {
+        text: (shown.length ? head + "\n" + feedText(shown) : a.unreviewed ? head : head + "\n\nNothing here.") + more + hint,
+        data: { events: shown.map(eventJson), total: events.length, unreviewed: left },
       };
     },
   },

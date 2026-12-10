@@ -26,6 +26,7 @@ on my plate, a standup or status update, or to track/plan something, use the \`s
 - Report: \`sublinear report --standup\` or \`sublinear report --since 7d\`.
 - Doing a task yourself: \`sublinear show <ID>\`, \`sublinear start <ID>\`, \`sublinear comment\` for progress, then
   \`sublinear done <ID> --summary "…"\` (moves it to In Review for me).
+- Activity: \`sublinear activity\` shows who did what (people and agents). I review all agent work; never mark it reviewed yourself.
 ${AGENTS_MD_MARKER}
 `;
 }

@@ -116,6 +116,22 @@ const bool = (v: unknown) => v === true || String(v).toLowerCase() === "true" ||
 const COMMENTS_HEADING = "## Comments";
 const ACTIVITY_HEADING = "## Activity";
 
+const ACTIVITY_LINE = /^- (\S+) · (.+?) · (.*)$/;
+
+function parseActivityLines(lines: string[]): ActivityEntry[] {
+  const out: ActivityEntry[] = [];
+  for (const line of lines) {
+    const m = line.match(ACTIVITY_LINE);
+    if (m) out.push({ at: m[1], actor: m[2], text: m[3] });
+  }
+  return out;
+}
+
+function activitySection(activity: ActivityEntry[]): string {
+  if (!activity.length) return "";
+  return `\n${ACTIVITY_HEADING}\n\n` + activity.map((a) => `- ${a.at} · ${a.actor} · ${a.text.replace(/\n/g, " ")}\n`).join("");
+}
+
 function findHeadingLine(lines: string[], heading: string, before = lines.length): number {
   for (let i = before - 1; i >= 0; i--) if (lines[i].trim() === heading) return i;
   return -1;
@@ -161,13 +177,7 @@ export function parseIssue(text: string, path: string): Issue {
     flush();
   }
 
-  const activity: ActivityEntry[] = [];
-  if (actIdx !== -1) {
-    for (const line of lines.slice(actIdx + 1)) {
-      const m = line.match(/^- (\S+) · (.+?) · (.*)$/);
-      if (m) activity.push({ at: m[1], actor: m[2], text: m[3] });
-    }
-  }
+  const activity = actIdx === -1 ? [] : parseActivityLines(lines.slice(actIdx + 1));
 
   const fileId = path.split("/").pop()!.replace(/\.md$/, "");
   const id = str(data.id) ?? fileId;
@@ -243,10 +253,7 @@ export function serializeIssue(issue: Issue): string {
     body += `\n${COMMENTS_HEADING}\n`;
     for (const c of issue.comments) body += `\n### ${c.author} · ${c.at}\n${escapeCommentBody(c.body.trim())}\n`;
   }
-  if (issue.activity.length) {
-    body += `\n${ACTIVITY_HEADING}\n\n`;
-    for (const a of issue.activity) body += `- ${a.at} · ${a.actor} · ${a.text.replace(/\n/g, " ")}\n`;
-  }
+  body += activitySection(issue.activity);
   return joinFrontmatter(data, body);
 }
 
@@ -259,13 +266,27 @@ function projectStatus(v: unknown): ProjectStatus {
 
 /**
  * Project file: frontmatter (`name`, `status`, `parent`, `target`, `links`)
- * and a free-form body. Everything below the `# Title` is the project's notes.
- * Legacy `workstream:` is read as `parent:`.
+ * and a free-form body. Everything below the `# Title` is the project's notes,
+ * except a trailing `## Activity` list of changes. Legacy `workstream:` is
+ * read as `parent:`.
  */
 export function parseProject(text: string, path: string): Project {
   const { data, body } = splitFrontmatter(text);
   const slug = path.split("/").pop()!.replace(/\.md$/, "");
-  let notes = body.trim();
+  // A trailing "## Activity" section holding only activity lines is the log;
+  // anything else under that heading is someone's notes and stays notes.
+  const lines = body.split(/\r?\n/);
+  const actIdx = findHeadingLine(lines, ACTIVITY_HEADING);
+  let activity: ActivityEntry[] = [];
+  let rest = body;
+  if (actIdx !== -1) {
+    const tail = lines.slice(actIdx + 1).filter((l) => l.trim());
+    if (tail.length && tail.every((l) => ACTIVITY_LINE.test(l))) {
+      activity = parseActivityLines(tail);
+      rest = lines.slice(0, actIdx).join("\n");
+    }
+  }
+  let notes = rest.trim();
   let h1: string | undefined;
   const m = notes.match(/^# (.+)(\r?\n|$)/);
   if (m) {
@@ -282,6 +303,7 @@ export function parseProject(text: string, path: string): Project {
     target: day(data.target),
     links: list(data.links),
     notes,
+    activity,
     extra,
     path,
   };
@@ -290,7 +312,7 @@ export function parseProject(text: string, path: string): Project {
 export function serializeProject(p: Project): string {
   return joinFrontmatter(
     { name: p.name, status: p.status === "active" ? undefined : p.status, parent: p.parent, target: p.target, links: p.links, ...p.extra },
-    `# ${p.name}\n\n${p.notes.trim() ? p.notes.trim() + "\n" : ""}`,
+    `# ${p.name}\n\n${p.notes.trim() ? p.notes.trim() + "\n" : ""}${activitySection(p.activity)}`,
   );
 }
 

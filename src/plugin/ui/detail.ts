@@ -1,11 +1,12 @@
 import { Component, MarkdownRenderer, Menu, Notice, setIcon } from "obsidian";
+import { activityFeed } from "../../core/activity";
 import { agentPrompt } from "../../core/context";
 import { daysUntil, dueLabel, weekLabel } from "../../core/dates";
 import { linkLabel, parseLink } from "../../core/links";
 import type { IssuePatch } from "../../core/store";
 import type { Issue } from "../../core/types";
 import type SublinearPlugin from "../main";
-import { avatar, displayName, isAgent, labelChip, relTime, statusIcon } from "./icons";
+import { avatar, displayName, isAgent, labelChip, relTime, statusIcon, whoTag } from "./icons";
 import { agentMenu, dueMenu, labelMenu, projectMenu, PromptModal, statusMenu, weekMenu } from "./pickers";
 
 /**
@@ -153,11 +154,15 @@ export class IssueDetail {
     // ── comments ──
     scroll.createDiv({ cls: "tl-section-head", text: `Comments${issue.comments.length ? ` · ${issue.comments.length}` : ""}` });
     const thread = scroll.createDiv({ cls: "tl-comments" });
+    const reviewed = this.ws.reviewedAt(issue.id);
     for (const c of issue.comments) {
-      const ce = thread.createDiv({ cls: "tl-comment" + (isAgent(c.author) ? " is-agent" : "") });
+      const unreviewed = isAgent(c.author) && (!reviewed || c.at > reviewed);
+      const ce = thread.createDiv({ cls: "tl-comment" + (isAgent(c.author) ? " is-agent" : "") + (unreviewed ? " is-unreviewed" : "") });
       const h = ce.createDiv({ cls: "tl-comment-head" });
       avatar(h, c.author, { size: 18 });
       h.createSpan({ cls: "tl-comment-author", text: displayName(c.author) });
+      whoTag(h, c.author);
+      if (unreviewed) h.createSpan({ cls: "tl-new-dot", attr: { "aria-label": "Not reviewed yet" } });
       h.createSpan({ cls: "tl-muted", text: relTime(c.at) });
       MarkdownRenderer.render(this.plugin.app, c.body, ce.createDiv({ cls: "tl-comment-body" }), this.plugin.fullPath(issue.path), this.comp);
     }
@@ -186,10 +191,13 @@ export class IssueDetail {
       toggle.onclick = () => ((this.showActivity = !this.showActivity), this.render());
       if (this.showActivity) {
         const act = scroll.createDiv({ cls: "tl-activity" });
+        const seen = this.ws.reviewedAt(issue.id);
         for (const a of [...issue.activity].reverse().slice(0, 50)) {
-          const r = act.createDiv({ cls: "tl-activity-row" + (isAgent(a.actor) ? " is-agent" : "") });
+          const unreviewed = isAgent(a.actor) && (!seen || a.at > seen);
+          const r = act.createDiv({ cls: "tl-activity-row" + (isAgent(a.actor) ? " is-agent" : "") + (unreviewed ? " is-unreviewed" : "") });
           avatar(r, a.actor, { size: 14 });
           r.createSpan({ cls: "tl-activity-actor", text: displayName(a.actor) });
+          if (isAgent(a.actor)) whoTag(r, a.actor);
           r.createSpan({ cls: "tl-activity-text", text: a.text });
           r.createSpan({ cls: "tl-muted", text: relTime(a.at) });
         }
@@ -200,6 +208,21 @@ export class IssueDetail {
   /** What an agent is doing with this issue, and what you can do about it. */
   private banners(scroll: HTMLElement, issue: Issue) {
     const ws = this.ws;
+    const unseen = activityFeed(ws, { key: issue.id, unreviewed: true });
+    if (unseen.length) {
+      const b = scroll.createDiv({ cls: "tl-banner tl-banner-unreviewed" });
+      setIcon(b.createSpan({ cls: "tl-banner-icon" }), "eye");
+      const t = b.createDiv({ cls: "tl-banner-text" });
+      const who = [...new Set(unseen.map((e) => displayName(e.actor)))].join(", ");
+      t.createDiv({ text: `${unseen.length} agent update${unseen.length === 1 ? "" : "s"} you haven't reviewed (${who})` });
+      t.createDiv({ cls: "tl-muted", text: unseen.slice(0, 3).map((e) => (e.type === "comment" ? `commented: ${e.text.split("\n")[0]}` : e.text)).join(" · ").slice(0, 200) });
+      if (!this.showActivity) {
+        const show = b.createEl("button", { text: "Show" });
+        show.onclick = () => ((this.showActivity = true), this.render());
+      }
+      const ok = b.createEl("button", { cls: "mod-cta", text: "Mark reviewed" });
+      ok.onclick = () => this.act(() => ws.markReviewed([issue.id], this.me));
+    }
     if (ws.isLeaseActive(issue)) {
       const b = scroll.createDiv({ cls: "tl-banner tl-banner-live" });
       avatar(b, issue.claimedBy, { live: true, size: 20 });
@@ -227,7 +250,11 @@ export class IssueDetail {
       const summary = [...issue.comments].reverse().find((c) => c.body.startsWith("**Work summary**"));
       if (summary) t.createDiv({ cls: "tl-muted", text: summary.body.replace("**Work summary**", "").trim().split("\n")[0].slice(0, 160) });
       const approve = b.createEl("button", { cls: "mod-cta", text: "Approve" });
-      approve.onclick = () => this.set(issue, { status: "Done" });
+      approve.onclick = () =>
+        this.act(async () => {
+          await this.ws.update(issue.id, { status: "Done" }, this.me);
+          await this.ws.markReviewed([issue.id], this.me);
+        });
       const reject = b.createEl("button", { text: "Request changes" });
       reject.onclick = () =>
         new PromptModal(
@@ -239,6 +266,7 @@ export class IssueDetail {
             this.act(async () => {
               await this.ws.comment(issue.id, body, this.me);
               await this.ws.update(issue.id, { status: "Todo" }, this.me);
+              await this.ws.markReviewed([issue.id], this.me);
             }),
           { multiline: true, placeholder: "What should change? The agent picks this up next time it runs.", cta: "Send back" },
         ).open();
