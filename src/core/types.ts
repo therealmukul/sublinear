@@ -1,26 +1,24 @@
 /**
- * Sublinear core model — a personal work manager for a developer juggling
- * several workstreams and projects at once.
+ * Sublinear core model: a personal work manager for one developer juggling
+ * several projects at once, with AI agents as helpers.
  *
- *   Workstream  an ongoing area of responsibility ("Payments platform",
- *               "On-call", "Hiring"). No end date.
- *   Project     a finite effort with a target date, usually inside a
- *               workstream ("Migrate to Stripe v3").
- *   Issue       a unit of work. Belongs to a project and/or a workstream,
- *               can be planned into a weekly cycle and given a due date.
+ *   Project   anything you work on: an ongoing area ("Payments", "On-call")
+ *             or a finite effort with a target date ("Stripe v3 migration").
+ *             Projects can nest one level or more via `parent`.
+ *   Issue     a unit of work in a project. Planned into a week and/or given a
+ *             due date. An issue with no week is in the backlog.
  *
  * Everything is plain Markdown with YAML frontmatter inside a vault folder
- * (default `Sublinear/`), so it stays greppable, diffable and readable by any
- * agent working in the vault — with or without Obsidian running.
+ * (default `Sublinear/`), readable by any agent, with or without Obsidian:
  *
  *   Sublinear/
- *     sublinear.json             config (key prefix, statuses, labels, agents…)
+ *     sublinear.json            config (issue key, labels, agents)
  *     issues/SL-12.md           one file per issue
- *     projects/stripe-v3.md     one file per project (description, links, ## Context)
- *     workstreams/payments.md   one file per workstream (description, links, ## Context)
+ *     projects/stripe-v3.md     one file per project; its body is free-form notes
+ *     workstreams/*.md          (legacy, read as projects)
  */
 
-export type StatusType = "backlog" | "unstarted" | "started" | "review" | "completed" | "canceled";
+export type StatusType = "todo" | "doing" | "review" | "done" | "canceled";
 
 export interface StatusDef {
   name: string;
@@ -28,16 +26,16 @@ export interface StatusDef {
   color: string;
 }
 
-/** Linear's priority scale: 0 none, 1 urgent, 2 high, 3 medium, 4 low. */
-export type Priority = 0 | 1 | 2 | 3 | 4;
+/** The workflow is fixed. Backlog isn't a status: it's a Todo with no week. */
+export const STATUSES: StatusDef[] = [
+  { name: "Todo", type: "todo", color: "#a0a8b5" },
+  { name: "In Progress", type: "doing", color: "#f2c94c" },
+  { name: "In Review", type: "review", color: "#5e6ad2" },
+  { name: "Done", type: "done", color: "#4cb782" },
+  { name: "Canceled", type: "canceled", color: "#95a2b3" },
+];
 
-export const PRIORITY_LABELS: Record<Priority, string> = {
-  0: "No priority",
-  1: "Urgent",
-  2: "High",
-  3: "Medium",
-  4: "Low",
-};
+export const OPEN_TYPES: StatusType[] = ["todo", "doing", "review"];
 
 export interface LabelDef {
   name: string;
@@ -45,24 +43,19 @@ export interface LabelDef {
 }
 
 export interface AgentDef {
-  /** Stable handle, e.g. `claude`. Referenced as `agent:claude` in assignee. */
+  /** Stable handle, e.g. `claude`. Shows up as `agent:claude` in logs. */
   id: string;
   name: string;
-  /** Shell command template used by "Copy launch command"; `{prompt}` is replaced. */
+  /** Optional launch command; `{prompt}` is replaced. Default: `<id> {prompt}`. */
   command?: string;
 }
 
 export interface WorkspaceConfig {
-  version: 1;
+  version: 2;
   /** Issue key prefix, e.g. `SL` → SL-1, SL-2. */
   key: string;
-  statuses: StatusDef[];
   labels: LabelDef[];
   agents: AgentDef[];
-  /** Human members, e.g. `mukul`. Referenced as plain names in assignee. */
-  members: string[];
-  /** Minutes an agent claim stays valid without a heartbeat. */
-  leaseMinutes: number;
 }
 
 export interface Comment {
@@ -83,108 +76,79 @@ export interface Issue {
   number: number;
   title: string;
   status: string;
-  priority: Priority;
-  /** `mukul`, `agent:claude`, or empty */
-  assignee?: string;
-  labels: string[];
+  important: boolean;
   project?: string;
-  /** Weekly cycle, e.g. `2026-W50` (ISO week). */
-  cycle?: string;
-  parent?: string;
-  blockedBy: string[];
-  estimate?: number;
+  /** ISO week the issue is planned into, e.g. `2026-W50`. None = backlog. */
+  week?: string;
   /** YYYY-MM-DD */
   due?: string;
+  labels: string[];
+  /** Delegated to this agent (bare id, e.g. `claude`). */
+  agent?: string;
+  /** Tickets, PRs, docs, threads: bare URLs or `[Title](url)`. */
+  links: string[];
+  /** Live agent claim: who is working on it right now, and until when. */
+  claimedBy?: string;
+  leaseUntil?: string;
   created: string;
   updated: string;
   createdBy?: string;
   completedAt?: string;
-  /** Workstream slug. If empty, the project's workstream applies. */
-  workstream?: string;
-  /** Related URLs: tickets in the company tracker, PRs, docs, Slack threads. */
-  links: string[];
-  /** Agent claim (a lease) — who is actively working right now. */
-  claimedBy?: string;
-  leaseUntil?: string;
-  /** Free-form markdown description (everything before `## Comments`). */
+  /** Markdown description (everything before `## Comments`). */
   description: string;
   comments: Comment[];
   activity: ActivityEntry[];
-  /** Any frontmatter keys we don't know about, preserved round-trip. */
+  /** Frontmatter keys we don't use, preserved round-trip. */
   extra: Record<string, unknown>;
   /** Workspace-relative path, e.g. `issues/SL-12.md`. */
   path: string;
 }
 
-export type ProjectStatus = "planned" | "active" | "paused" | "completed" | "canceled";
+export type ProjectStatus = "active" | "paused" | "done";
 
 export interface Project {
   slug: string;
   name: string;
   status: ProjectStatus;
-  workstream?: string;
-  lead?: string;
-  /** Target date, YYYY-MM-DD. */
+  /** Parent project slug: e.g. a "Payments" area containing "Stripe v3". */
+  parent?: string;
+  /** Target date, YYYY-MM-DD. Projects without one are ongoing areas. */
   target?: string;
-  /** Docs, sheets, tickets, threads: bare URLs or `[Title](url)`. */
+  /** Docs, sheets, dashboards, channels: bare URLs or `[Title](url)`. */
   links: string[];
-  description: string;
   /**
-   * Free-form context space: notes, pasted snippets, decisions, anything
-   * related to the project. Everything under `## Context` in the project file.
+   * The project's free-form space: goals, notes, decisions, pasted snippets.
+   * Everything in the file below its `# Title`. Agents read it as background.
    */
-  context: string;
-  path: string;
-}
-
-export interface Workstream {
-  slug: string;
-  name: string;
-  status: "active" | "paused" | "archived";
-  /** Docs, dashboards, runbooks, channels: bare URLs or `[Title](url)`. */
-  links: string[];
-  description: string;
-  /** Free-form context space: everything under `## Context` in the file. */
-  context: string;
+  notes: string;
+  /** Frontmatter keys we don't use, preserved round-trip. */
+  extra: Record<string, unknown>;
   path: string;
 }
 
 export interface IssueFilter {
   status?: string[];
   statusType?: StatusType[];
-  assignee?: string[];
-  label?: string[];
+  /** Project slug; includes its sub-projects. */
   project?: string;
-  /** Matches the issue's own workstream or its project's. */
-  workstream?: string;
-  /** A cycle id, or `current` / `next`. */
-  cycle?: string;
+  /** A week id, or `this` / `next` / `+2`. */
+  week?: string;
+  /** Only issues with no week (and still Todo). */
+  backlog?: boolean;
   /** Only issues due on or before this date (YYYY-MM-DD, or loose: today, fri, +7d). */
   dueBefore?: string;
-  parent?: string;
-  priority?: Priority[];
+  label?: string[];
+  /** Delegated agent id, or `none`. */
+  agent?: string;
+  important?: boolean;
   text?: string;
-  /** Only issues whose blockers are all completed/canceled. */
-  unblocked?: boolean;
-  includeArchived?: boolean;
 }
 
 export const DEFAULT_CONFIG: WorkspaceConfig = {
-  version: 1,
+  version: 2,
   key: "SL",
-  statuses: [
-    { name: "Backlog", type: "backlog", color: "#95a2b3" },
-    { name: "Todo", type: "unstarted", color: "#e2e2e2" },
-    { name: "In Progress", type: "started", color: "#f2c94c" },
-    { name: "In Review", type: "review", color: "#5e6ad2" },
-    { name: "Done", type: "completed", color: "#4cb782" },
-    { name: "Canceled", type: "canceled", color: "#95a2b3" },
-  ],
   labels: [
     { name: "bug", color: "#e5484d" },
-    { name: "feature", color: "#bb87fc" },
-    { name: "improvement", color: "#4ea7fc" },
-    { name: "chore", color: "#95a2b3" },
     { name: "docs", color: "#26b5ce" },
     { name: "review", color: "#5e6ad2" },
     { name: "meeting", color: "#f2994a" },
@@ -194,6 +158,7 @@ export const DEFAULT_CONFIG: WorkspaceConfig = {
     { id: "claude", name: "Claude Code", command: "claude {prompt}" },
     { id: "codex", name: "Codex", command: "codex {prompt}" },
   ],
-  members: [],
-  leaseMinutes: 30,
 };
+
+/** How long an agent's claim lasts; any change the agent makes renews it. */
+export const LEASE_MINUTES = 30;

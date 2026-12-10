@@ -29,82 +29,87 @@ beforeAll(() => {
   vault = path.join(tmp, "vault");
   wsDir = path.join(vault, "Sublinear");
   execFileSync("node", [CLI, "init", "--dir", wsDir]);
-  tl(["workstream", "add", "Payments platform", "--slug", "payments", "-d", "Billing and invoicing."], "mukul");
-  tl(["project", "add", "Stripe v3", "--slug", "api", "--ws", "payments", "--target", "2027-03-31"], "mukul");
+  tl(["project", "Payments platform", "--slug", "payments", "--notes", "Billing and invoicing."], "mukul");
+  tl(["project", "api", "--name", "Stripe v3", "--parent", "payments", "--target", "2027-03-31"], "mukul");
 });
 
 describe("sublinear CLI", () => {
-  it("shows the workstream → project structure", () => {
+  it("shows the project tree", () => {
     const out = tl(["projects"]);
     expect(out).toMatch(/payments\s+Payments platform/);
-    expect(out).toMatch(/\n  api\s+Stripe v3 {2}\[active, target 2027-03-31\]/);
+    expect(out).toMatch(/\n  api\s+Stripe v3 {2}\[target 2027-03-31\]/);
   });
 
-  it("keeps a context space per project", () => {
-    tl(["project", "link", "api", "https://docs.google.com/spreadsheets/d/abc", "--title", "Rollout tracker"], "mukul");
-    tl(["project", "note", "api", "Decided: dual-write for two weeks. See [[Design]]."], "mukul");
-    const out = tl(["project", "show", "api"]);
+  it("keeps notes and links per project", () => {
+    tl(["project", "api", "--link", "https://docs.google.com/spreadsheets/d/abc", "--title", "Rollout tracker"], "mukul");
+    tl(["project", "api", "--note", "Decided: dual-write for two weeks. See [[Design]]."], "mukul");
+    const out = tl(["show", "api"]);
     expect(out).toContain("- Google Sheet: [Rollout tracker](https://docs.google.com/spreadsheets/d/abc)");
     expect(out).toMatch(/### \d{4}-\d{2}-\d{2} · mukul\nDecided: dual-write/);
     expect(out).toContain("### [[Design]] (Design.md)");
+    expect(out).toContain("- **Part of:** Payments platform (payments)");
+    tl(["project", "api", "--unlink", "https://docs.google.com/spreadsheets/d/abc"], "mukul");
+    expect(JSON.parse(tl(["show", "api", "--json"])).links).toEqual([]);
     const file = fs.readFileSync(path.join(wsDir, "projects", "api.md"), "utf8");
-    expect(file).toContain("## Context");
-    tl(["project", "unlink", "api", "https://docs.google.com/spreadsheets/d/abc"], "mukul");
-    expect(JSON.parse(tl(["project", "show", "api", "--json"])).links).toEqual([]);
-
-    tl(["workstream", "link", "payments", "https://grafana.example.com/d/pay", "--title", "Payments dashboard"], "mukul");
-    tl(["workstream", "note", "payments", "On-call handoff is Mondays."], "mukul");
-    const wsOut = tl(["workstream", "show", "payments"]);
-    expect(wsOut).toContain("- Link: [Payments dashboard](https://grafana.example.com/d/pay)");
-    expect(wsOut).toContain("On-call handoff is Mondays.");
-    expect(wsOut).toContain("- **Projects:** Stripe v3 (api)");
-    const full = JSON.parse(tl(["project", "show", "api", "--full", "--json"]));
-    expect(full.markdown).toContain("## Issues (");
-    expect(full.issues.every((i: any) => "description" in i)).toBe(true);
-    expect(JSON.parse(tl(["project", "show", "api", "--json"])).issues.every((i: any) => !("description" in i))).toBe(true);
-    expect(() => tl(["call", "add_context", '{"project":"api","workstream":"payments","note":"x"}'])).toThrow(/exactly one/);
+    expect(file).toContain("parent: payments");
+    expect(file).not.toContain("## Context");
   });
 
   it("plans a week and writes reports", () => {
-    const a = JSON.parse(tl(["create", "Review RFC p2 +payments due:fri", "--json"], "mukul"));
-    expect(a).toMatchObject({ workstream: "payments", project: null, cycle: null });
+    const a = JSON.parse(tl(["add", "Review RFC +payments due:fri !", "--json"], "mukul"));
+    expect(a).toMatchObject({ project: "payments", week: null, backlog: true, important: true });
     expect(a.due).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    const planned = JSON.parse(tl(["plan", a.id, "--cycle", "this", "--json"], "mukul"));
-    expect(planned[0].cycle).toMatch(/^\d{4}-W\d{2}$/);
-    expect(tl(["week"])).toContain(`Planned (1):\n  ${a.id}`);
-    expect(tl(["ls", "--ws", "payments", "--cycle", "this"])).toContain("Review RFC");
-    expect(tl(["status"])).toContain("This week (1)");
-    expect(() => tl(["plan", a.id, "--due", "whenever"])).toThrow(/Can't read due date/);
-    tl(["update", a.id, "--status", "done"], "mukul");
+    expect(tl(["ls", "--backlog"])).toContain("Review RFC");
+    const planned = JSON.parse(tl(["plan", a.id, "--week", "this", "--json"], "mukul"));
+    expect(planned.week).toMatch(/^\d{4}-W\d{2}$/);
+    expect(tl(["status"])).toMatch(new RegExp(`Planned \\(1\\):\\n  ${a.id}`));
+    expect(tl(["ls", "-p", "payments", "--cycle", "this"])).toContain("Review RFC");
+    expect(() => tl(["set", a.id, "--due", "whenever"])).toThrow(/Can't read due date/);
+    tl(["done", a.id], "mukul");
     expect(tl(["report", "--standup"])).toContain(`**Done**\n- ${a.id} Review RFC`);
     expect(tl(["report", "--since", "7d"])).toContain("## Payments platform");
   });
 
   it("runs the full agent loop", () => {
-    const created = JSON.parse(tl(["create", "Add locking p1 #feature +api", "-d", "Per [[Design]]\n\n- [ ] impl\n- [ ] tests", "--json"], "mukul"));
-    expect(created).toMatchObject({ priority: 1, labels: ["feature"], project: "api", workstream: "payments" });
-
-    const next = JSON.parse(tl(["next", "--claim", "--json"]));
+    const created = JSON.parse(tl(["add", "Add locking #feature +api @claude", "-d", "Per [[Design]]\n\n- [ ] impl\n- [ ] tests", "--json"], "mukul"));
+    expect(created).toMatchObject({ labels: ["feature"], project: "api", agent: "claude", status: "Todo" });
     const id = created.id;
-    expect(next).toMatchObject({ id, status: "In Progress", claimedBy: "agent:claude" });
 
-    expect(() => tl(["claim", id], "agent:codex")).toThrow();
+    // Codex has nothing delegated to it; Claude's start picks the issue up.
+    expect(tl(["start"], "agent:codex")).toContain("Nothing delegated to agent:codex");
+    const started = JSON.parse(tl(["start", "--json"]));
+    expect(started).toMatchObject({ id, status: "In Progress", workingNow: "agent:claude" });
+    expect(() => tl(["start", id], "agent:codex")).toThrow(/being worked on by agent:claude/);
 
-    const ctx = tl(["context", id]);
+    const ctx = tl(["show", id]);
     expect(ctx).toContain("Use optimistic locking.");
-    expect(ctx).toContain("**Workstream — Payments platform:** Billing and invoicing.");
+    expect(ctx).toContain("## Part of: Payments platform\n\nBilling and invoicing.");
 
-    tl(["check", id, "1"]);
-    tl(["note", id, "impl done"]);
+    tl(["set", id, "--check", "1"]);
+    tl(["comment", id, "impl done"]);
+    expect(() => tl(["done", id])).toThrow(/summary is required/);
     const done = JSON.parse(tl(["done", id, "--summary", "Drafted [[Locking plan]]", "--link", "https://x/doc/1", "--json"]));
-    expect(done).toMatchObject({ status: "In Review", claimedBy: null, links: ["https://x/doc/1"], progress: { done: 1, total: 2 } });
+    expect(done).toMatchObject({ status: "In Review", workingNow: null, links: ["https://x/doc/1"], progress: { done: 1, total: 2 } });
 
     tl(["comment", id, "Rename the helper please"], "mukul");
-    expect(JSON.parse(tl(["inbox", "--json"]))[0].id).toBe(id);
+    expect(JSON.parse(tl(["status", "--json"])).inbox.map((i: any) => i.id)).toContain(id);
 
     const file = fs.readFileSync(path.join(wsDir, "issues", `${id}.md`), "utf8");
     expect(file).toContain("### agent:claude");
-    expect(file).toContain("· agent:claude · impl done");
+    expect(file).toContain("agent: claude");
+    expect(file).not.toMatch(/claimed_by|lease_until/);
+  });
+
+  it("migrates a v1 workspace", () => {
+    fs.mkdirSync(path.join(wsDir, "workstreams"), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, "workstreams", "hiring.md"), "---\nname: Hiring\nstatus: active\n---\n# Hiring\n\nLoops.\n");
+    fs.writeFileSync(path.join(wsDir, "issues", "SL-90.md"), "---\nid: SL-90\ntitle: Old one\nstatus: Backlog\npriority: 2\nworkstream: hiring\n---\n# Old one\n");
+    expect(tl(["ls", "-p", "hiring"])).toContain("Old one");
+    tl(["migrate"], "mukul");
+    const f = fs.readFileSync(path.join(wsDir, "issues", "SL-90.md"), "utf8");
+    expect(f).toContain("project: hiring");
+    expect(f).toContain("important: true");
+    expect(f).not.toContain("priority");
   });
 
   it("reports where the workspace came from", () => {
@@ -131,7 +136,7 @@ describe("sublinear MCP server", () => {
     send({ jsonrpc: "2.0", method: "notifications/initialized" });
     send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "sublinear_create", arguments: { title: "From MCP #chore" } } });
-    send({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "sublinear_show", arguments: { id: "SL-404" } } });
+    send({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "sublinear_get", arguments: { id: "SL-404" } } });
     send({ jsonrpc: "2.0", id: 5, method: "bogus" });
     await new Promise((r) => setTimeout(r, 800));
     child.stdin.end();
@@ -139,7 +144,9 @@ describe("sublinear MCP server", () => {
 
     const byId = Object.fromEntries(lines.map((l) => [l.id, l]));
     expect(byId[1].result.serverInfo.name).toBe("sublinear");
-    expect(byId[2].result.tools.map((t: any) => t.name)).toEqual(expect.arrayContaining(["sublinear_week", "sublinear_plan", "sublinear_report", "sublinear_add_project"]));
+    expect(byId[2].result.tools.map((t: any) => t.name).sort()).toEqual(
+      ["sublinear_comment", "sublinear_create", "sublinear_done", "sublinear_get", "sublinear_list", "sublinear_project", "sublinear_report", "sublinear_start", "sublinear_status", "sublinear_update"].sort(),
+    );
     expect(byId[3].result.content[0].text).toMatch(/Created SL-\d+/);
     expect(byId[4].result.isError).toBe(true);
     expect(byId[5].error.code).toBe(-32601);

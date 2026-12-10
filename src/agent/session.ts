@@ -13,9 +13,8 @@ export class NoWorkspaceError extends Error {
   constructor() {
     super(
       "No Sublinear workspace found.\n" +
-        "  • In Obsidian: run \"Sublinear: Link a code repository\" to write a .sublinear.json here, or\n" +
-        "  • run `sublinear link --dir <vault>/Sublinear` in this repo, or\n" +
-        "  • set SUBLINEAR_DIR=<vault>/Sublinear, or\n" +
+        "  • run `sublinear setup --vault <path to your Obsidian vault>` to make one the default, or\n" +
+        "  • run from inside the vault, pass --dir <vault>/Sublinear, or set SUBLINEAR_DIR, or\n" +
         "  • run `sublinear init --dir <folder>` to start a new workspace.",
     );
   }

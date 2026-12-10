@@ -1,5 +1,5 @@
 import { setIcon } from "obsidian";
-import type { Priority, StatusDef } from "../../core/types";
+import type { StatusDef } from "../../core/types";
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -21,19 +21,16 @@ export function statusIcon(parent: HTMLElement, status: StatusDef, size = 14): H
   const c = "var(--tl-status)";
   let inner: string;
   switch (status.type) {
-    case "backlog":
-      inner = `<circle cx="7" cy="7" r="5.5" fill="none" stroke="${c}" stroke-width="1.5" stroke-dasharray="1.4 1.6"/>`;
-      break;
-    case "unstarted":
+    case "todo":
       inner = `<circle cx="7" cy="7" r="5.5" fill="none" stroke="${c}" stroke-width="1.5"/>`;
       break;
-    case "started":
+    case "doing":
       inner = `<circle cx="7" cy="7" r="5.5" fill="none" stroke="${c}" stroke-width="1.5"/><path d="M7 3.5 A3.5 3.5 0 0 1 7 10.5 Z" fill="${c}"/>`;
       break;
     case "review":
       inner = `<circle cx="7" cy="7" r="5.5" fill="none" stroke="${c}" stroke-width="1.5"/><path d="M7 3.5 A3.5 3.5 0 1 1 3.5 7 L7 7 Z" fill="${c}"/>`;
       break;
-    case "completed":
+    case "done":
       inner = `<circle cx="7" cy="7" r="6.25" fill="${c}"/><path d="M4.4 7.2 6.2 9 9.7 5.2" fill="none" stroke="var(--background-primary)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`;
       break;
     case "canceled":
@@ -45,25 +42,11 @@ export function statusIcon(parent: HTMLElement, status: StatusDef, size = 14): H
   return wrap;
 }
 
-/** Linear-style priority glyph: urgent badge, signal bars, or dashes. */
-export function priorityIcon(parent: HTMLElement, p: Priority, size = 14): HTMLElement {
-  const wrap = parent.createSpan({ cls: `tl-priority-icon tl-p${p}` });
-  let inner: string;
-  if (p === 1) {
-    inner = `<rect x="1" y="1" width="12" height="12" rx="3" fill="var(--tl-urgent)"/><path d="M7 3.8v3.8" stroke="white" stroke-width="1.6" stroke-linecap="round"/><circle cx="7" cy="10" r="0.95" fill="white"/>`;
-  } else if (p === 0) {
-    inner = `<path d="M2 7h2M6 7h2M10 7h2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity=".6"/>`;
-  } else {
-    const on = 5 - p; // high 3, medium 2, low 1
-    inner = [0, 1, 2]
-      .map((i) => {
-        const h = 4 + i * 3;
-        return `<rect x="${1.5 + i * 4}" y="${12 - h}" width="3" height="${h}" rx="1" fill="currentColor" opacity="${i < on ? 1 : 0.25}"/>`;
-      })
-      .join("");
-  }
-  wrap.appendChild(svg(size, inner));
-  return wrap;
+/** A star marking important issues; filled when on. */
+export function starIcon(parent: HTMLElement, on: boolean): HTMLElement {
+  const el = parent.createSpan({ cls: "tl-star" + (on ? " is-on" : ""), attr: { "aria-label": on ? "Important" : "Mark important" } });
+  setIcon(el, "star");
+  return el;
 }
 
 const AVATAR_COLORS = ["#5e6ad2", "#26b5ce", "#4cb782", "#f2994a", "#eb5757", "#bb87fc", "#e5a50a", "#2f80ed"];
@@ -75,9 +58,9 @@ function hash(s: string): number {
 }
 
 export const isAgent = (who?: string) => !!who && who.startsWith("agent:");
-export const displayName = (who?: string) => (who ? who.replace(/^agent:/, "") : "Unassigned");
+export const displayName = (who?: string) => (who ? who.replace(/^agent:/, "") : "Nobody");
 
-/** Avatar: initials for humans, a bot glyph for agents, dashed ring for unassigned. */
+/** Avatar: initials for humans, a bot glyph for agents, dashed ring for nobody. */
 export function avatar(parent: HTMLElement, who: string | undefined, opts: { live?: boolean; size?: number } = {}): HTMLElement {
   const size = opts.size ?? 18;
   const el = parent.createSpan({ cls: "tl-avatar" });
@@ -85,7 +68,7 @@ export function avatar(parent: HTMLElement, who: string | undefined, opts: { liv
   el.style.fontSize = `${Math.round(size * 0.5)}px`;
   if (!who) {
     el.addClass("tl-avatar-empty");
-    el.setAttribute("aria-label", "Unassigned");
+    el.setAttribute("aria-label", "Nobody");
     return el;
   }
   el.setAttribute("aria-label", who);

@@ -1,24 +1,15 @@
-import { cycleOf, parseDue, resolveCycle, ymd } from "./dates";
+import { parseDue, resolveWeek, weekOf, ymd } from "./dates";
 import { formatLink, linkUrl } from "./links";
-import {
-  checklistProgress,
-  parseIssue,
-  parseProject,
-  parseWorkstream,
-  serializeIssue,
-  serializeProject,
-  serializeWorkstream,
-} from "./markdown";
+import { checklistProgress, normaliseStatus, parseIssue, parseProject, serializeIssue, serializeProject } from "./markdown";
 import {
   DEFAULT_CONFIG,
-  PRIORITY_LABELS,
+  LEASE_MINUTES,
+  STATUSES,
   type Issue,
   type IssueFilter,
-  type Priority,
   type Project,
   type StatusDef,
   type StatusType,
-  type Workstream,
   type WorkspaceConfig,
 } from "./types";
 
@@ -48,41 +39,48 @@ export interface CreateIssueInput {
   title: string;
   description?: string;
   status?: string;
-  priority?: Priority;
-  assignee?: string;
-  labels?: string[];
+  important?: boolean;
   project?: string;
-  workstream?: string;
-  /** Cycle id or `this` / `next` / `+2`. */
-  cycle?: string;
-  parent?: string;
-  blockedBy?: string[];
-  estimate?: number;
+  /** Week id or `this` / `next` / `+2`. */
+  week?: string;
   /** YYYY-MM-DD or loose (`fri`, `+3d`, `eow`). */
   due?: string;
+  labels?: string[];
+  /** Agent id to delegate to, e.g. `claude`. */
+  agent?: string;
   links?: string[];
 }
 
 export type IssuePatch = Partial<
-  Pick<
-    Issue,
-    | "title" | "description" | "status" | "priority" | "assignee" | "labels" | "project" | "workstream"
-    | "cycle" | "parent" | "blockedBy" | "estimate" | "due" | "links"
-  >
+  Pick<Issue, "title" | "description" | "status" | "important" | "project" | "week" | "due" | "labels" | "agent" | "links">
 >;
+
+/** What can be added to or removed from a project in one call. */
+export interface ProjectInput {
+  name?: string;
+  slug?: string;
+  status?: string;
+  parent?: string;
+  target?: string;
+  /** Replace the notes. */
+  notes?: string;
+  /** Append a dated note. */
+  note?: string;
+  link?: string;
+  title?: string;
+  removeLink?: string;
+}
 
 export const ISSUES_DIR = "issues";
 export const PROJECTS_DIR = "projects";
-export const WORKSTREAMS_DIR = "workstreams";
+/** Pre-0.3 workspaces kept areas here; they load as projects. */
+export const LEGACY_WORKSTREAMS_DIR = "workstreams";
 export const CONFIG_FILE = "sublinear.json";
-
-const PRIORITY_SORT = (p: Priority) => (p === 0 ? 5 : p);
 
 export class Workspace {
   config: WorkspaceConfig = structuredClone(DEFAULT_CONFIG);
   private issues = new Map<string, Issue>();
   private projects = new Map<string, Project>();
-  private workstreams = new Map<string, Workstream>();
 
   constructor(public fs: SublinearFs, public now: () => Date = () => new Date()) {}
 
@@ -92,7 +90,6 @@ export class Workspace {
   async init(overrides: Partial<WorkspaceConfig> = {}): Promise<boolean> {
     await this.fs.mkdir(ISSUES_DIR);
     await this.fs.mkdir(PROJECTS_DIR);
-    await this.fs.mkdir(WORKSTREAMS_DIR);
     if (await this.fs.exists(CONFIG_FILE)) return false;
     const cfg = { ...structuredClone(DEFAULT_CONFIG), ...overrides };
     await this.fs.write(CONFIG_FILE, JSON.stringify(cfg, null, 2) + "\n");
@@ -100,37 +97,31 @@ export class Workspace {
   }
 
   async load(): Promise<this> {
+    this.config = structuredClone(DEFAULT_CONFIG);
     if (await this.fs.exists(CONFIG_FILE)) {
       try {
         const raw = JSON.parse(await this.fs.read(CONFIG_FILE));
-        this.config = { ...structuredClone(DEFAULT_CONFIG), ...raw };
+        // Older configs carry statuses, members and lease settings; they're ignored.
+        this.config = {
+          version: 2,
+          key: typeof raw.key === "string" && raw.key ? raw.key : DEFAULT_CONFIG.key,
+          labels: Array.isArray(raw.labels) ? raw.labels : this.config.labels,
+          agents: Array.isArray(raw.agents) ? raw.agents : this.config.agents,
+        };
       } catch {
-        this.config = structuredClone(DEFAULT_CONFIG);
+        // Unreadable config: defaults.
       }
     }
     this.issues.clear();
     this.projects.clear();
-    this.workstreams.clear();
     const files = await this.fs.list(ISSUES_DIR);
-    await Promise.all(
-      files.filter((f) => f.endsWith(".md")).map((f) => this.reloadIssueFile(`${ISSUES_DIR}/${f}`)),
-    );
-    const pfiles = await this.fs.list(PROJECTS_DIR);
-    await Promise.all(
-      pfiles.filter((f) => f.endsWith(".md")).map(async (f) => {
-        const path = `${PROJECTS_DIR}/${f}`;
-        const p = parseProject(await this.fs.read(path), path);
-        this.projects.set(p.slug, p);
-      }),
-    );
-    const wfiles = await this.fs.list(WORKSTREAMS_DIR);
-    await Promise.all(
-      wfiles.filter((f) => f.endsWith(".md")).map(async (f) => {
-        const path = `${WORKSTREAMS_DIR}/${f}`;
-        const w = parseWorkstream(await this.fs.read(path), path);
-        this.workstreams.set(w.slug, w);
-      }),
-    );
+    await Promise.all(files.filter((f) => f.endsWith(".md")).map((f) => this.reloadIssueFile(`${ISSUES_DIR}/${f}`)));
+    for (const dir of [PROJECTS_DIR, LEGACY_WORKSTREAMS_DIR]) {
+      const pfiles = (await this.fs.list(dir)).filter((f) => f.endsWith(".md"));
+      const parsed = await Promise.all(pfiles.map(async (f) => parseProject(await this.fs.read(`${dir}/${f}`), `${dir}/${f}`)));
+      // projects/ wins over a legacy workstream with the same slug.
+      for (const p of parsed) if (!this.projects.has(p.slug)) this.projects.set(p.slug, p);
+    }
     return this;
   }
 
@@ -154,56 +145,45 @@ export class Workspace {
     await this.fs.write(CONFIG_FILE, JSON.stringify(this.config, null, 2) + "\n");
   }
 
+  /** Rewrite every file in the current format. Safe to run repeatedly. */
+  async migrate(): Promise<{ issues: number; projects: number }> {
+    await this.saveConfig();
+    for (const i of this.all()) await this.fs.write(i.path, serializeIssue(i));
+    for (const p of this.allProjects()) await this.fs.write(p.path, serializeProject(p));
+    return { issues: this.issues.size, projects: this.projects.size };
+  }
+
   // ───────────────────────────── statuses ─────────────────────────────
 
   status(name: string): StatusDef {
-    const s = this.config.statuses.find((s) => s.name.toLowerCase() === name.toLowerCase());
-    return s ?? { name, type: "backlog", color: "#95a2b3" };
+    return STATUSES.find((s) => s.name === name) ?? STATUSES[0];
   }
 
   statusType(name: string): StatusType {
     return this.status(name).type;
   }
 
-  firstStatusOfType(type: StatusType): string {
-    return this.config.statuses.find((s) => s.type === type)?.name ?? this.config.statuses[0].name;
-  }
-
-  /** Accept loose input like `progress`, `done`, `review`, `todo`. */
+  /** Accept loose input like `doing`, `done`, `review`, `todo`, `backlog`. */
   resolveStatus(input: string): string {
-    const q = input.toLowerCase().replace(/[-_]/g, " ").trim();
-    const exact = this.config.statuses.find((s) => s.name.toLowerCase() === q);
-    if (exact) return exact.name;
-    const byType = this.config.statuses.find((s) => s.type === q);
+    const q = input.toLowerCase().trim();
+    const byType = STATUSES.find((s) => s.type === q);
     if (byType) return byType.name;
-    const aliases: Record<string, StatusType> = {
-      started: "started", doing: "started", wip: "started", active: "started",
-      complete: "completed", done: "completed", closed: "completed", finished: "completed",
-      cancelled: "canceled", wontfix: "canceled", todo: "unstarted", ready: "unstarted",
-      pr: "review", reviewing: "review",
-    };
-    if (aliases[q]) return this.firstStatusOfType(aliases[q]);
-    const partial = this.config.statuses.find((s) => s.name.toLowerCase().includes(q));
-    if (partial) return partial.name;
-    throw new SublinearError(
-      `Unknown status "${input}". Valid: ${this.config.statuses.map((s) => s.name).join(", ")}`,
-    );
-  }
-
-  resolveStatusSafe(input: string): string {
-    try {
-      return this.resolveStatus(input);
-    } catch {
-      return this.firstStatusOfType("unstarted");
-    }
+    const name = normaliseStatus(input);
+    if (name !== "Todo" || /^(todo|to do|backlog|ready|unstarted)$/.test(q)) return name;
+    throw new SublinearError(`Unknown status "${input}". Valid: ${STATUSES.map((s) => s.name).join(", ")}`);
   }
 
   isClosed(issue: Issue): boolean {
     const t = this.statusType(issue.status);
-    return t === "completed" || t === "canceled";
+    return t === "done" || t === "canceled";
   }
 
-  // ───────────────────────────── queries ─────────────────────────────
+  /** In the backlog: still to do, and not planned into any week. */
+  isBacklog(issue: Issue): boolean {
+    return this.statusType(issue.status) === "todo" && !issue.week;
+  }
+
+  // ───────────────────────────── issues ─────────────────────────────
 
   get(id: string): Issue | undefined {
     return this.issues.get(this.normaliseId(id));
@@ -221,78 +201,16 @@ export class Workspace {
     return t;
   }
 
+  looksLikeId(s: string): boolean {
+    return /^\d+$/.test(s.trim()) || /^[A-Za-z]+-\d+$/.test(s.trim());
+  }
+
   all(): Issue[] {
     return [...this.issues.values()];
   }
 
-  allProjects(): Project[] {
-    return [...this.projects.values()].sort((a, b) => a.name.localeCompare(b.name));
-  }
-
-  project(slug: string): Project | undefined {
-    return this.projects.get(slug);
-  }
-
-  allWorkstreams(): Workstream[] {
-    return [...this.workstreams.values()].sort((a, b) => a.name.localeCompare(b.name));
-  }
-
-  workstream(slug: string): Workstream | undefined {
-    return this.workstreams.get(slug);
-  }
-
-  projectsIn(workstream: string | undefined): Project[] {
-    return this.allProjects().filter((p) => (p.workstream ?? undefined) === workstream);
-  }
-
-  /** The issue's own workstream, else its project's. */
-  workstreamOf(issue: Issue): string | undefined {
-    return issue.workstream ?? (issue.project ? this.project(issue.project)?.workstream : undefined);
-  }
-
-  currentCycle(): string {
-    return cycleOf(this.now());
-  }
-
-  /** Accept a project or workstream slug, case-insensitively, or by name. */
-  resolveProject(input: string): string {
-    const q = input.toLowerCase();
-    const p = this.allProjects().find((x) => x.slug.toLowerCase() === q || x.name.toLowerCase() === q);
-    if (p) return p.slug;
-    throw new SublinearError(
-      `Unknown project "${input}". Known: ${this.allProjects().map((x) => x.slug).join(", ") || "none"} (create one with \`sublinear project add\`).`,
-      "not_found",
-    );
-  }
-
-  resolveWorkstream(input: string): string {
-    const q = input.toLowerCase();
-    const w = this.allWorkstreams().find((x) => x.slug.toLowerCase() === q || x.name.toLowerCase() === q);
-    if (w) return w.slug;
-    throw new SublinearError(
-      `Unknown workstream "${input}". Known: ${this.allWorkstreams().map((x) => x.slug).join(", ") || "none"} (create one with \`sublinear workstream add\`).`,
-      "not_found",
-    );
-  }
-
-  blockers(issue: Issue): Issue[] {
-    return issue.blockedBy.map((id) => this.get(id)).filter((x): x is Issue => !!x);
-  }
-
-  /** Issues that list `issue` in their blocked_by. */
-  blocking(issue: Issue): Issue[] {
-    return this.all().filter((i) => i.blockedBy.includes(issue.id));
-  }
-
-  children(issue: Issue): Issue[] {
-    return this.sort(this.all().filter((i) => i.parent === issue.id));
-  }
-
-  isBlocked(issue: Issue): boolean {
-    return issue.blockedBy.some((id) => {
-      const b = this.get(id);
-      return b ? !this.isClosed(b) : false;
-    });
+  currentWeek(): string {
+    return weekOf(this.now());
   }
 
   isLeaseActive(issue: Issue): boolean {
@@ -300,20 +218,17 @@ export class Workspace {
   }
 
   progress(issue: Issue): { done: number; total: number } {
-    const kids = this.children(issue);
-    const cl = checklistProgress(issue.description);
-    return {
-      done: cl.done + kids.filter((k) => this.isClosed(k)).length,
-      total: cl.total + kids.length,
-    };
+    return checklistProgress(issue.description);
   }
 
+  /** Status order, then important first, then soonest due, then most recently touched. */
   sort(issues: Issue[]): Issue[] {
-    const order = new Map(this.config.statuses.map((s, i) => [s.name, i]));
+    const order = new Map(STATUSES.map((s, i) => [s.name, i]));
     return [...issues].sort(
       (a, b) =>
-        (order.get(a.status) ?? 99) - (order.get(b.status) ?? 99) ||
-        PRIORITY_SORT(a.priority) - PRIORITY_SORT(b.priority) ||
+        (order.get(a.status) ?? 9) - (order.get(b.status) ?? 9) ||
+        Number(b.important) - Number(a.important) ||
+        (a.due ?? "9999").localeCompare(b.due ?? "9999") ||
         b.updated.localeCompare(a.updated) ||
         b.number - a.number,
     );
@@ -322,25 +237,21 @@ export class Workspace {
   query(f: IssueFilter = {}): Issue[] {
     const text = f.text?.toLowerCase().trim();
     const statusSet = f.status?.map((s) => this.resolveStatus(s));
-    const cycle = f.cycle ? resolveCycle(f.cycle, this.now()) : undefined;
-    const dueBefore = f.dueBefore ? parseDue(f.dueBefore, this.now()) : undefined;
+    const week = f.week ? this.weekInput(f.week) : undefined;
+    const dueBefore = f.dueBefore ? this.dueInput(f.dueBefore) : undefined;
+    const projects = f.project ? this.descendants(f.project) : undefined;
+    const agent = f.agent?.replace(/^agent:/, "").toLowerCase();
     return this.sort(
       this.all().filter((i) => {
         if (statusSet && !statusSet.includes(i.status)) return false;
         if (f.statusType && !f.statusType.includes(this.statusType(i.status))) return false;
-        if (f.assignee) {
-          const want = f.assignee.map((a) => (a === "none" ? "" : a.toLowerCase()));
-          if (!want.includes((i.assignee ?? "").toLowerCase())) return false;
-        }
-        if (f.label && !f.label.every((l) => i.labels.map((x) => x.toLowerCase()).includes(l.toLowerCase())))
-          return false;
-        if (f.project && i.project !== f.project) return false;
-        if (f.workstream && this.workstreamOf(i) !== f.workstream) return false;
-        if (cycle && i.cycle !== cycle) return false;
+        if (projects && !(i.project && projects.has(i.project))) return false;
+        if (week && i.week !== week) return false;
+        if (f.backlog && !this.isBacklog(i)) return false;
         if (dueBefore && (!i.due || i.due > dueBefore)) return false;
-        if (f.parent && i.parent !== this.normaliseId(f.parent)) return false;
-        if (f.priority && !f.priority.includes(i.priority)) return false;
-        if (f.unblocked && this.isBlocked(i)) return false;
+        if (f.label && !f.label.every((l) => i.labels.map((x) => x.toLowerCase()).includes(l.toLowerCase()))) return false;
+        if (agent && (agent === "none" ? !!i.agent : i.agent?.toLowerCase() !== agent)) return false;
+        if (f.important !== undefined && i.important !== f.important) return false;
         if (text) {
           const hay = `${i.id} ${i.title} ${i.description} ${i.labels.join(" ")}`.toLowerCase();
           if (!text.split(/\s+/).every((w) => hay.includes(w))) return false;
@@ -351,34 +262,25 @@ export class Workspace {
   }
 
   /**
-   * The best next issue for an agent: unclaimed (or stale lease), unblocked,
-   * in an unstarted status, assigned to this agent or nobody; highest priority
-   * first, then oldest. Issues explicitly assigned to the agent win ties.
+   * The next issue for an agent: delegated to it, still Todo, not claimed by
+   * someone else. Planned for this week (or earlier) first, then important,
+   * then soonest due, then oldest.
    */
-  next(
-    agent: string,
-    opts: { project?: string; workstream?: string; includeBacklog?: boolean; label?: string[] } = {},
-  ): Issue | undefined {
-    const cur = this.currentCycle();
-    const types: StatusType[] = opts.includeBacklog ? ["unstarted", "backlog"] : ["unstarted"];
+  next(agent: string, opts: { project?: string } = {}): Issue | undefined {
+    const id = agent.replace(/^agent:/, "");
+    const cur = this.currentWeek();
+    const scope = opts.project ? this.descendants(opts.project) : undefined;
     const candidates = this.all().filter(
       (i) =>
-        types.includes(this.statusType(i.status)) &&
-        (!i.assignee || i.assignee === agent) &&
-        !this.isBlocked(i) &&
+        this.statusType(i.status) === "todo" &&
+        i.agent === id &&
         !(this.isLeaseActive(i) && i.claimedBy !== agent) &&
-        (!opts.project || i.project === opts.project) &&
-        (!opts.workstream || this.workstreamOf(i) === opts.workstream) &&
-        (!opts.label || opts.label.every((l) => i.labels.includes(l))) &&
-        // Parents with open sub-issues are containers; work the children first.
-        !this.children(i).some((c) => !this.isClosed(c)),
+        (!scope || (!!i.project && scope.has(i.project))),
     );
     candidates.sort(
       (a, b) =>
-        Number(b.assignee === agent) - Number(a.assignee === agent) ||
-        // Planned for this week (or carried over) beats unplanned.
-        Number(!!b.cycle && b.cycle <= cur) - Number(!!a.cycle && a.cycle <= cur) ||
-        PRIORITY_SORT(a.priority) - PRIORITY_SORT(b.priority) ||
+        Number(!!b.week && b.week <= cur) - Number(!!a.week && a.week <= cur) ||
+        Number(b.important) - Number(a.important) ||
         (a.due ?? "9999").localeCompare(b.due ?? "9999") ||
         a.created.localeCompare(b.created),
     );
@@ -386,46 +288,187 @@ export class Workspace {
   }
 
   /**
-   * Issues where someone other than `actor` has said something since `actor`
-   * last acted — i.e. feedback the agent (or human) hasn't responded to yet.
+   * Issues where someone other than `actor` has commented since `actor` last
+   * acted: feedback an agent hasn't responded to yet.
    */
   inbox(actor: string): Issue[] {
+    const id = actor.replace(/^agent:/, "");
     return this.sort(
       this.all().filter((i) => {
         if (this.isClosed(i)) return false;
-        const involved = i.assignee === actor || i.claimedBy === actor || i.createdBy === actor;
+        const involved = i.agent === id || i.claimedBy === actor || i.createdBy === actor;
         if (!involved) return false;
-        const lastOwn = [...i.activity, ...i.comments.map((c) => ({ at: c.at, actor: c.author }))]
-          .filter((a) => a.actor === actor)
-          .reduce((m, a) => (a.at > m ? a.at : m), "");
-        return i.comments.some((c) => c.author !== actor && c.at > lastOwn);
+        return this.unansweredFor(i, actor);
       }),
     );
   }
 
-  // ───────────────────────────── mutations ─────────────────────────────
-
   /**
-   * `project` may name a workstream instead (quick-add `+payments` works for
-   * both); an explicit `workstream` always wins.
+   * What needs the human: work agents handed back (In Review), and open
+   * issues where an agent spoke last (usually a question).
    */
-  resolveScope(project?: string, workstream?: string): { project?: string; workstream?: string } {
-    let p: string | undefined;
-    let w = workstream ? this.resolveWorkstream(workstream) : undefined;
-    if (project) {
-      const q = project.toLowerCase();
-      const asProject = this.allProjects().find((x) => x.slug.toLowerCase() === q || x.name.toLowerCase() === q);
-      const asWs = this.allWorkstreams().find((x) => x.slug.toLowerCase() === q || x.name.toLowerCase() === q);
-      if (asProject) p = asProject.slug;
-      else if (asWs && !w) w = asWs.slug;
-      else p = this.resolveProject(project); // throws a helpful error
-    }
-    return { project: p, workstream: w };
+  needsYou(me: string): { review: Issue[]; questions: Issue[] } {
+    const open = this.all().filter((i) => !this.isClosed(i));
+    const review = this.sort(open.filter((i) => this.statusType(i.status) === "review"));
+    const questions = this.sort(
+      open.filter((i) => {
+        if (this.statusType(i.status) === "review") return false;
+        const last = i.comments[i.comments.length - 1];
+        return !!last && last.author.startsWith("agent:") && this.unansweredFor(i, me);
+      }),
+    );
+    return { review, questions };
   }
 
-  private cycleInput(v: string): string {
+  private unansweredFor(i: Issue, actor: string): boolean {
+    const lastOwn = [...i.activity, ...i.comments.map((c) => ({ at: c.at, actor: c.author }))]
+      .filter((a) => a.actor === actor)
+      .reduce((m, a) => (a.at > m ? a.at : m), "");
+    return i.comments.some((c) => c.author !== actor && c.at > lastOwn);
+  }
+
+  // ───────────────────────────── projects ─────────────────────────────
+
+  /** All projects, ordered by name. */
+  allProjects(): Project[] {
+    return [...this.projects.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  project(slug: string): Project | undefined {
+    return this.projects.get(slug);
+  }
+
+  /** Accept a project slug or name, case-insensitively. */
+  resolveProject(input: string): string {
+    const q = input.toLowerCase().trim().replace(/^\+/, "");
+    const p = this.allProjects().find((x) => x.slug.toLowerCase() === q || x.name.toLowerCase() === q);
+    if (p) return p.slug;
+    throw new SublinearError(
+      `Unknown project "${input}". Known: ${this.allProjects().map((x) => x.slug).join(", ") || "none"} (create one with \`sublinear project "<name>"\`).`,
+      "not_found",
+    );
+  }
+
+  /** Direct sub-projects, ordered by name. */
+  children(slug: string | undefined): Project[] {
+    return this.allProjects().filter((p) => (p.parent && this.projects.has(p.parent) ? p.parent : undefined) === slug);
+  }
+
+  /** The project and every project below it. */
+  descendants(slug: string): Set<string> {
+    const key = this.projects.has(slug) ? slug : this.resolveProject(slug);
+    const out = new Set([key]);
+    const walk = (s: string) => {
+      for (const c of this.children(s)) if (!out.has(c.slug)) (out.add(c.slug), walk(c.slug));
+    };
+    walk(key);
+    return out;
+  }
+
+  /** Parent, grandparent… (nearest first). */
+  ancestors(slug: string): Project[] {
+    const out: Project[] = [];
+    let p = this.project(slug)?.parent;
+    while (p && this.projects.has(p) && !out.some((x) => x.slug === p)) {
+      out.push(this.projects.get(p)!);
+      p = this.projects.get(p)!.parent;
+    }
+    return out;
+  }
+
+  /** Top-level project an issue rolls up to (for reports). */
+  rootOf(slug: string | undefined): string | undefined {
+    if (!slug) return undefined;
+    const anc = this.ancestors(slug);
+    return anc.length ? anc[anc.length - 1].slug : slug;
+  }
+
+  /** Counts of open and done issues in a project, sub-projects included. */
+  counts(slug?: string): { open: number; done: number; total: number } {
+    const items = slug ? this.query({ project: slug }) : this.all();
+    const done = items.filter((i) => this.statusType(i.status) === "done").length;
+    const canceled = items.filter((i) => this.statusType(i.status) === "canceled").length;
+    return { open: items.length - done - canceled, done, total: items.length - canceled };
+  }
+
+  async saveProject(p: Omit<Project, "path" | "extra" | "links" | "notes"> & Partial<Pick<Project, "path" | "extra" | "links" | "notes">>): Promise<Project> {
+    if (p.parent) {
+      if (!this.projects.has(p.parent)) p.parent = this.resolveProject(p.parent);
+      if (p.parent === p.slug || this.ancestors(p.parent).some((a) => a.slug === p.slug))
+        throw new SublinearError(`${p.slug} can't be inside ${p.parent}: that would make a loop`);
+    }
+    await this.fs.mkdir(PROJECTS_DIR);
+    const full: Project = { links: [], notes: "", extra: {}, ...p, path: p.path ?? `${PROJECTS_DIR}/${p.slug}.md` };
+    await this.fs.write(full.path, serializeProject(full));
+    this.projects.set(full.slug, full);
+    return full;
+  }
+
+  /**
+   * Create a project, or change one: rename, re-parent, set a target, add a
+   * dated note, attach or remove a link. Re-reads the file first so edits made
+   * by hand in Obsidian a moment ago are never lost.
+   */
+  async upsertProject(ref: string, input: ProjectInput, actor: string): Promise<{ project: Project; created: boolean }> {
+    let slug: string | undefined;
     try {
-      return resolveCycle(v, this.now());
+      slug = this.resolveProject(ref);
+    } catch {
+      slug = undefined;
+    }
+    const created = !slug;
+    let p: Project;
+    if (slug) {
+      const prev = this.projects.get(slug)!;
+      try {
+        p = parseProject(await this.fs.read(prev.path), prev.path);
+      } catch {
+        p = prev;
+      }
+    } else {
+      const name = (input.name ?? ref).trim();
+      if (!name) throw new SublinearError("Project name required");
+      // `upsertProject("api", { name: "Stripe v3" })` creates slug `api`.
+      const fromRef = input.name && input.name.trim() !== ref.trim();
+      const s = input.slug ?? (slugify(fromRef ? ref : name, 40) || "project");
+      if (this.projects.has(s)) throw new SublinearError(`A project with slug ${s} already exists`, "conflict");
+      p = { slug: s, name, status: "active", links: [], notes: "", extra: {}, path: `${PROJECTS_DIR}/${s}.md` };
+    }
+
+    if (input.name && !created) p.name = input.name.trim();
+    if (input.status) {
+      const st = input.status.toLowerCase();
+      if (!["active", "paused", "done"].includes(st)) throw new SublinearError(`Project status is active, paused or done (got "${input.status}")`);
+      p.status = st as Project["status"];
+    }
+    if (input.parent !== undefined) p.parent = input.parent ? this.resolveProject(input.parent) : undefined;
+    if (input.target !== undefined) p.target = input.target ? this.dueInput(input.target) : undefined;
+    if (input.notes !== undefined) p.notes = input.notes.trim();
+    if (input.removeLink) {
+      const url = linkUrl(input.removeLink);
+      const i = p.links.findIndex((l) => linkUrl(l) === url);
+      if (i === -1) throw new SublinearError(`${p.slug} has no link ${url}`, "not_found");
+      p.links = p.links.filter((_, j) => j !== i);
+    }
+    if (input.link?.trim()) {
+      const url = input.link.trim();
+      const i = p.links.findIndex((l) => linkUrl(l) === url);
+      const entry = formatLink(url, input.title);
+      if (i === -1) p.links = [...p.links, entry];
+      else if (input.title) p.links = p.links.map((l, j) => (j === i ? entry : l)); // re-adding with a title renames
+    }
+    if (input.note?.trim()) {
+      const entry = `### ${ymd(this.now())} · ${actor}\n${input.note.trim()}`;
+      p.notes = p.notes.trim() ? `${p.notes.trim()}\n\n${entry}` : entry;
+    }
+    return { project: await this.saveProject(p), created };
+  }
+
+  // ───────────────────────────── mutations ─────────────────────────────
+
+  private weekInput(v: string): string {
+    try {
+      return resolveWeek(v, this.now());
     } catch (e) {
       throw new SublinearError((e as Error).message);
     }
@@ -447,7 +490,14 @@ export class Workspace {
     issue.activity.push({ at: this.stamp(), actor, text });
   }
 
-  private async persist(issue: Issue): Promise<Issue> {
+  private leaseEnd(): string {
+    return new Date(this.now().getTime() + LEASE_MINUTES * 60_000).toISOString();
+  }
+
+  /** Stamp, renew the claim if the claimant is the one acting, and write. */
+  private async persist(issue: Issue, actor: string): Promise<Issue> {
+    issue.updated = this.stamp();
+    if (issue.claimedBy === actor && this.isLeaseActive(issue)) issue.leaseUntil = this.leaseEnd();
     await this.fs.write(issue.path, serializeIssue(issue));
     this.issues.set(issue.id, issue);
     return issue;
@@ -459,28 +509,18 @@ export class Workspace {
     return (await this.reloadIssueFile(cached.path)) ?? cached;
   }
 
-  private validateRefs(input: { parent?: string; blockedBy?: string[] }, self?: string): void {
-    if (input.parent) {
-      const p = this.normaliseId(input.parent);
-      if (p === self) throw new SublinearError("An issue cannot be its own parent");
-      this.require(p);
-    }
-    for (const b of input.blockedBy ?? []) {
-      const id = this.normaliseId(b);
-      if (id === self) throw new SublinearError("An issue cannot block itself");
-      this.require(id);
-    }
+  private agentInput(v: string | undefined): string | undefined {
+    if (!v) return undefined;
+    const id = v.replace(/^agent:/, "").toLowerCase().trim();
+    return id || undefined;
   }
 
   async create(input: CreateIssueInput, actor: string): Promise<Issue> {
     if (!input.title?.trim()) throw new SublinearError("Title is required");
-    this.validateRefs(input);
-    const scope = this.resolveScope(input.project, input.workstream);
-    const project = scope.project;
-    const workstream = scope.workstream;
-    const cycle = input.cycle ? this.cycleInput(input.cycle) : undefined;
+    const project = input.project ? this.resolveProject(input.project) : undefined;
+    const week = input.week ? this.weekInput(input.week) : undefined;
     const due = input.due ? this.dueInput(input.due) : undefined;
-    const status = input.status ? this.resolveStatus(input.status) : this.firstStatusOfType("unstarted");
+    const status = input.status ? this.resolveStatus(input.status) : "Todo";
     const ts = this.stamp();
     await this.fs.mkdir(ISSUES_DIR);
 
@@ -493,18 +533,13 @@ export class Workspace {
         number: n,
         title: input.title.trim(),
         status,
-        priority: input.priority ?? 0,
-        assignee: input.assignee || undefined,
-        labels: input.labels ?? [],
+        important: !!input.important,
         project,
-        // Only store a workstream when it differs from the project's.
-        workstream: workstream && workstream !== (project && this.project(project)?.workstream) ? workstream : undefined,
-        cycle,
-        parent: input.parent ? this.normaliseId(input.parent) : undefined,
-        blockedBy: (input.blockedBy ?? []).map((b) => this.normaliseId(b)),
-        estimate: input.estimate,
+        week,
         due,
-        links: input.links ?? [],
+        labels: [...new Set(input.labels ?? [])],
+        agent: this.agentInput(input.agent),
+        links: [...new Set(input.links ?? [])],
         created: ts,
         updated: ts,
         createdBy: actor,
@@ -514,7 +549,7 @@ export class Workspace {
         extra: {},
         path,
       };
-      if (this.statusType(status) === "completed") issue.completedAt = ts;
+      if (this.statusType(status) === "done") issue.completedAt = ts;
       // Exclusive create: two agents racing for the same number can't collide.
       if (await this.fs.createExclusive(path, serializeIssue(issue))) {
         this.issues.set(id, issue);
@@ -527,141 +562,123 @@ export class Workspace {
 
   async update(id: string, patch: IssuePatch, actor: string): Promise<Issue> {
     const issue = await this.fresh(id);
+    const p: IssuePatch = { ...patch };
+    if (p.status !== undefined) p.status = this.resolveStatus(p.status);
+    if ("project" in p) p.project = p.project ? this.resolveProject(p.project) : undefined;
+    if ("week" in p) p.week = p.week ? this.weekInput(p.week) : undefined;
+    if ("due" in p) p.due = p.due ? this.dueInput(p.due) : undefined;
+    if ("agent" in p) p.agent = this.agentInput(p.agent);
+    if ("title" in p && !p.title?.trim()) throw new SublinearError("Title can't be empty");
+
     const changes: string[] = [];
-    const set = <K extends keyof IssuePatch>(key: K, label: string, fmt: (v: Issue[K]) => string = (v) => String(v ?? "none")) => {
-      if (!(key in patch)) return;
-      const next = patch[key] as Issue[K];
-      const prev = issue[key];
-      if (JSON.stringify(prev ?? null) === JSON.stringify(next ?? null)) return;
-      (issue as unknown as Record<string, unknown>)[key] = next;
-      if (key !== "description") changes.push(`${label} ${fmt(prev)} → ${fmt(next)}`);
-      else changes.push("Edited description");
-    };
-
-    if (patch.status !== undefined) patch.status = this.resolveStatus(patch.status);
-    if (patch.parent) patch.parent = this.normaliseId(patch.parent);
-    if (patch.blockedBy) patch.blockedBy = patch.blockedBy.map((b) => this.normaliseId(b));
-    if (patch.assignee === "") patch.assignee = undefined;
-    if (patch.project) patch.project = this.resolveProject(patch.project);
-    if (patch.workstream) patch.workstream = this.resolveWorkstream(patch.workstream);
-    if (patch.cycle) patch.cycle = this.cycleInput(patch.cycle);
-    if (patch.due) patch.due = this.dueInput(patch.due);
-    this.validateRefs({ parent: patch.parent, blockedBy: patch.blockedBy }, issue.id);
-
+    const fmtList = (v: unknown) => ((v as string[] | undefined) ?? []).join(", ") || "none";
+    const fields: [keyof IssuePatch, string, (v: unknown) => string][] = [
+      ["title", "Title", (v) => `"${v}"`],
+      ["status", "Status", String],
+      ["important", "Important", (v) => (v ? "yes" : "no")],
+      ["project", "Project", (v) => String(v ?? "none")],
+      ["week", "Week", (v) => String(v ?? "none")],
+      ["due", "Due", (v) => String(v ?? "none")],
+      ["labels", "Labels", fmtList],
+      ["agent", "Agent", (v) => String(v ?? "none")],
+      ["links", "Links", fmtList],
+      ["description", "", String],
+    ];
     const prevType = this.statusType(issue.status);
-    set("title", "Title", (v) => `"${v}"`);
-    set("description", "Description");
-    set("status", "Status");
-    set("priority", "Priority", (v) => PRIORITY_LABELS[(v ?? 0) as Priority]);
-    set("assignee", "Assignee");
-    set("labels", "Labels", (v) => ((v as string[]) ?? []).join(", ") || "none");
-    set("project", "Project");
-    set("workstream", "Workstream");
-    set("cycle", "Cycle");
-    set("parent", "Parent");
-    set("blockedBy", "Blocked by", (v) => ((v as string[]) ?? []).join(", ") || "none");
-    set("estimate", "Estimate");
-    set("due", "Due");
-    set("links", "Links", (v) => ((v as string[]) ?? []).join(", ") || "none");
-
+    for (const [key, label, fmt] of fields) {
+      if (!(key in p)) continue;
+      const next = p[key];
+      const prev = issue[key];
+      if (JSON.stringify(prev ?? null) === JSON.stringify(next ?? null)) continue;
+      (issue as unknown as Record<string, unknown>)[key] = next;
+      changes.push(key === "description" ? "Edited description" : `${label} ${fmt(prev)} → ${fmt(next)}`);
+    }
     if (!changes.length) return issue;
 
     const nextType = this.statusType(issue.status);
     if (nextType !== prevType) {
-      if (nextType === "completed") issue.completedAt = this.stamp();
-      else if (prevType === "completed") issue.completedAt = undefined;
-      // Finishing or shelving work releases any agent claim.
-      if (nextType === "completed" || nextType === "canceled" || nextType === "backlog") {
+      if (nextType === "done") issue.completedAt = this.stamp();
+      else if (prevType === "done") issue.completedAt = undefined;
+      // Anything but active work releases an agent's claim.
+      if (nextType !== "doing") {
         issue.claimedBy = undefined;
         issue.leaseUntil = undefined;
       }
     }
-    issue.updated = this.stamp();
     for (const c of changes) this.log(issue, actor, c);
-    return this.persist(issue);
+    return this.persist(issue, actor);
   }
 
   async comment(id: string, body: string, actor: string): Promise<Issue> {
     if (!body.trim()) throw new SublinearError("Comment body is required");
     const issue = await this.fresh(id);
     issue.comments.push({ author: actor, at: this.stamp(), body: body.trim() });
-    issue.updated = this.stamp();
-    return this.persist(issue);
-  }
-
-  /** Append a free-text line to the activity log (progress notes from agents). */
-  async note(id: string, text: string, actor: string): Promise<Issue> {
-    const issue = await this.fresh(id);
-    this.log(issue, actor, text);
-    issue.updated = this.stamp();
-    return this.persist(issue);
+    return this.persist(issue, actor);
   }
 
   /**
-   * Take an exclusive, time-limited claim on an issue. Moves it to the first
-   * "started" status and assigns it to the claimant if unassigned. Fails if a
-   * different actor holds a live lease unless `force`.
+   * An agent starts work: takes a 30-minute claim (renewed by every change it
+   * makes) so other agents leave the issue alone, delegates the issue to
+   * itself if it wasn't, and moves it to In Progress.
    */
-  async claim(id: string, actor: string, opts: { minutes?: number; force?: boolean } = {}): Promise<Issue> {
+  async start(id: string, actor: string, opts: { force?: boolean } = {}): Promise<Issue> {
     const issue = await this.fresh(id);
-    if (this.isLeaseActive(issue) && issue.claimedBy !== actor && !opts.force) {
+    if (this.isLeaseActive(issue) && issue.claimedBy !== actor && !opts.force)
       throw new SublinearError(
-        `${issue.id} is claimed by ${issue.claimedBy} until ${issue.leaseUntil}. Pick another issue or pass force.`,
+        `${issue.id} is being worked on by ${issue.claimedBy} (until ${issue.leaseUntil}). Pick another issue or pass force.`,
         "conflict",
       );
-    }
-    if (this.isBlocked(issue) && !opts.force) {
-      const open = this.blockers(issue).filter((b) => !this.isClosed(b)).map((b) => b.id);
-      throw new SublinearError(`${issue.id} is blocked by ${open.join(", ")}`, "conflict");
-    }
-    const minutes = opts.minutes ?? this.config.leaseMinutes;
-    const wasClaimedBy = issue.claimedBy;
+    if (this.isClosed(issue) && !opts.force) throw new SublinearError(`${issue.id} is already ${issue.status}`, "conflict");
+    const was = issue.claimedBy;
     issue.claimedBy = actor;
-    issue.leaseUntil = new Date(this.now().getTime() + minutes * 60_000).toISOString();
-    if (!issue.assignee) {
-      issue.assignee = actor;
-      this.log(issue, actor, `Assignee none → ${actor}`);
+    issue.leaseUntil = this.leaseEnd();
+    if (actor.startsWith("agent:") && !issue.agent) {
+      issue.agent = actor.slice(6);
+      this.log(issue, actor, `Agent none → ${issue.agent}`);
     }
-    const t = this.statusType(issue.status);
-    if (t === "backlog" || t === "unstarted") {
-      const next = this.firstStatusOfType("started");
-      this.log(issue, actor, `Status ${issue.status} → ${next}`);
-      issue.status = next;
+    if (issue.status !== "In Progress") {
+      this.log(issue, actor, `Status ${issue.status} → In Progress`);
+      issue.status = "In Progress";
+      issue.completedAt = undefined;
     }
-    if (wasClaimedBy !== actor) this.log(issue, actor, `Claimed (lease ${minutes}m)`);
-    issue.updated = this.stamp();
-    return this.persist(issue);
-  }
-
-  /** Extend an existing claim; agents should call this periodically on long tasks. */
-  async heartbeat(id: string, actor: string, minutes?: number): Promise<Issue> {
-    const issue = await this.fresh(id);
-    if (issue.claimedBy !== actor) throw new SublinearError(`${issue.id} is not claimed by ${actor}`, "conflict");
-    issue.leaseUntil = new Date(this.now().getTime() + (minutes ?? this.config.leaseMinutes) * 60_000).toISOString();
-    return this.persist(issue);
-  }
-
-  async release(id: string, actor: string, opts: { status?: string } = {}): Promise<Issue> {
-    const issue = await this.fresh(id);
-    if (issue.claimedBy) this.log(issue, actor, `Released claim held by ${issue.claimedBy}`);
-    issue.claimedBy = undefined;
-    issue.leaseUntil = undefined;
-    issue.updated = this.stamp();
-    await this.persist(issue);
-    if (opts.status) return this.update(issue.id, { status: opts.status }, actor);
-    return issue;
+    if (was !== actor) this.log(issue, actor, "Started work");
+    return this.persist(issue, actor);
   }
 
   /**
-   * Tick (or untick) an acceptance-criteria checkbox in the description.
+   * Finish agent work: post the summary as a comment, attach links, release
+   * the claim and hand the issue back In Review (or Done with `complete`).
+   */
+  /**
+   * Finish work. Agents hand it back for review with a summary; people (or an
+   * agent told to close it) mark it Done, and the summary is optional.
+   */
+  async finish(id: string, actor: string, opts: { summary?: string; links?: string[]; complete?: boolean }): Promise<Issue> {
+    const complete = opts.complete ?? !actor.startsWith("agent:");
+    if (!complete && !opts.summary?.trim()) throw new SublinearError("A summary is required: what you did and where the output is");
+    const issue = await this.fresh(id);
+    if (opts.summary?.trim()) {
+      issue.comments.push({ author: actor, at: this.stamp(), body: `**Work summary**\n\n${opts.summary.trim()}` });
+      await this.persist(issue, actor);
+    }
+    const links = opts.links?.length ? [...new Set([...issue.links, ...opts.links])] : issue.links;
+    const done = await this.update(id, { status: complete ? "Done" : "In Review", links }, actor);
+    if (done.claimedBy) {
+      done.claimedBy = undefined;
+      done.leaseUntil = undefined;
+      return this.persist(done, actor);
+    }
+    return done;
+  }
+
+  /**
+   * Tick (or untick) a checklist item in the description.
    * `item` is a 1-based index or a case-insensitive substring of the item text.
    */
   async check(id: string, item: string | number, actor: string, checked = true): Promise<Issue> {
     const issue = await this.fresh(id);
     const lines = issue.description.split("\n");
-    const boxes = lines
-      .map((l, idx) => ({ l, idx, m: l.match(/^(\s*[-*] \[)( |x|X)(\] )(.*)$/) }))
-      .filter((b) => b.m);
+    const boxes = lines.map((l, idx) => ({ idx, m: l.match(/^(\s*[-*] \[)( |x|X)(\] )(.*)$/) })).filter((b) => b.m);
     if (!boxes.length) throw new SublinearError(`${issue.id} has no checklist items`);
     const target =
       typeof item === "number" || /^\d+$/.test(String(item))
@@ -672,103 +689,8 @@ export class Workspace {
     lines[target.idx] = `${m[1]}${checked ? "x" : " "}${m[3]}${m[4]}`;
     issue.description = lines.join("\n");
     this.log(issue, actor, `${checked ? "Checked" : "Unchecked"} "${m[4].trim()}"`);
-    issue.updated = this.stamp();
-    return this.persist(issue);
+    return this.persist(issue, actor);
   }
-
-  async saveProject(p: Omit<Project, "path" | "context"> & { path?: string; context?: string }): Promise<Project> {
-    await this.fs.mkdir(PROJECTS_DIR);
-    const full: Project = { ...p, context: p.context ?? "", path: p.path ?? `${PROJECTS_DIR}/${p.slug}.md` };
-    await this.fs.write(full.path, serializeProject(full));
-    this.projects.set(full.slug, full);
-    return full;
-  }
-
-  /**
-   * Add to a project's context space: a dated note, a link (optionally
-   * titled), or remove a link. Re-reads the file first so edits made by hand
-   * in Obsidian a moment ago are never lost.
-   */
-  async addProjectContext(slug: string, add: ContextAddition, actor: string): Promise<Project> {
-    const key = this.resolveProject(slug);
-    const prev = this.projects.get(key)!;
-    const p = await this.reread(prev, parseProject);
-    return this.saveProject({ ...p, ...this.applyContext(key, p, add, actor) });
-  }
-
-  /** The same context space for a workstream. */
-  async addWorkstreamContext(slug: string, add: ContextAddition, actor: string): Promise<Workstream> {
-    const key = this.resolveWorkstream(slug);
-    const prev = this.workstreams.get(key)!;
-    const w = await this.reread(prev, parseWorkstream);
-    return this.saveWorkstream({ ...w, ...this.applyContext(key, w, add, actor) });
-  }
-
-  private async reread<T extends { path: string }>(prev: T, parse: (text: string, path: string) => T): Promise<T> {
-    try {
-      return parse(await this.fs.read(prev.path), prev.path);
-    } catch {
-      // File vanished or unreadable: fall back to what we have in memory.
-      return prev;
-    }
-  }
-
-  private applyContext(
-    key: string,
-    p: { links: string[]; context: string },
-    add: ContextAddition,
-    actor: string,
-  ): { links: string[]; context: string } {
-    const links = [...p.links];
-    if (add.removeLink) {
-      const url = linkUrl(add.removeLink);
-      const i = links.findIndex((l) => linkUrl(l) === url);
-      if (i === -1) throw new SublinearError(`${key} has no link ${url}`, "not_found");
-      links.splice(i, 1);
-    }
-    if (add.link?.trim()) {
-      const url = add.link.trim();
-      const i = links.findIndex((l) => linkUrl(l) === url);
-      const entry = formatLink(url, add.title);
-      if (i === -1) links.push(entry);
-      else if (add.title) links[i] = entry; // re-adding with a title renames it
-    }
-    let context = p.context;
-    if (add.note?.trim()) {
-      const entry = `### ${ymd(this.now())} · ${actor}\n${add.note.trim()}`;
-      context = context.trim() ? `${context.trim()}\n\n${entry}` : entry;
-    }
-    return { links, context };
-  }
-
-  async saveWorkstream(
-    w: Omit<Workstream, "path" | "context" | "links"> & { path?: string; context?: string; links?: string[] },
-  ): Promise<Workstream> {
-    await this.fs.mkdir(WORKSTREAMS_DIR);
-    const full: Workstream = { ...w, links: w.links ?? [], context: w.context ?? "", path: w.path ?? `${WORKSTREAMS_DIR}/${w.slug}.md` };
-    await this.fs.write(full.path, serializeWorkstream(full));
-    this.workstreams.set(full.slug, full);
-    return full;
-  }
-
-  /** Summary counts per status type — used by dashboards and `sublinear status`. */
-  stats(filter: IssueFilter = {}): Record<StatusType, number> & { total: number; agentsActive: number } {
-    const out = { backlog: 0, unstarted: 0, started: 0, review: 0, completed: 0, canceled: 0, total: 0, agentsActive: 0 };
-    for (const i of this.query(filter)) {
-      out[this.statusType(i.status)]++;
-      out.total++;
-      if (this.isLeaseActive(i) && i.claimedBy?.startsWith("agent:")) out.agentsActive++;
-    }
-    return out;
-  }
-}
-
-/** What can be added to a project's or workstream's context space. */
-export interface ContextAddition {
-  note?: string;
-  link?: string;
-  title?: string;
-  removeLink?: string;
 }
 
 export function slugify(s: string, max = 48): string {

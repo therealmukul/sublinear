@@ -1,5 +1,5 @@
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import type { ActivityEntry, Comment, Issue, Priority, Project, Workstream } from "./types";
+import { STATUSES, type ActivityEntry, type Comment, type Issue, type Project, type ProjectStatus } from "./types";
 
 /**
  * Issue file format:
@@ -7,17 +7,19 @@ import type { ActivityEntry, Comment, Issue, Priority, Project, Workstream } fro
  *   ---
  *   id: SL-12
  *   status: In Progress
- *   priority: 2
- *   assignee: agent:claude
- *   labels: [bug]
+ *   important: true
+ *   project: stripe-v3
+ *   week: 2026-W50
+ *   due: 2026-12-11
+ *   agent: claude
  *   ...
  *   ---
- *   # Fix login redirect loop
+ *   # Write the cutover plan
  *
  *   Description in plain markdown. [[Wikilinks]] to other notes are
  *   resolved and handed to agents as context.
  *
- *   - [ ] Acceptance criteria checkboxes are tracked as progress
+ *   - [ ] Checklist items are tracked as progress
  *
  *   ## Comments
  *
@@ -27,6 +29,9 @@ import type { ActivityEntry, Comment, Issue, Priority, Project, Workstream } fro
  *   ## Activity
  *
  *   - 2026-12-08T10:00:00.000Z · agent:claude · Status Todo → In Progress
+ *
+ * Older files (`cycle`, numeric `priority`, `workstream`, `Backlog` status,
+ * `assignee: agent:x`) are read transparently and written back in this form.
  */
 
 const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
@@ -39,7 +44,7 @@ export function splitFrontmatter(text: string): { data: Record<string, unknown>;
     const parsed = parseYaml(m[1]);
     if (parsed && typeof parsed === "object") data = parsed as Record<string, unknown>;
   } catch {
-    // Malformed YAML — treat as empty so a single bad file never breaks the board.
+    // Malformed YAML: treat as empty so a single bad file never breaks the list.
   }
   return { data, body: text.slice(m[0].length) };
 }
@@ -48,20 +53,22 @@ export function joinFrontmatter(data: Record<string, unknown>, body: string): st
   const clean: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(data)) {
     if (v === undefined || v === null || v === "") continue;
-    if (Array.isArray(v) && v.length === 0 && !ALWAYS_LIST.has(k)) continue;
+    if (Array.isArray(v) && v.length === 0) continue;
     clean[k] = v;
   }
   const yaml = stringifyYaml(clean, { lineWidth: 0, flowCollectionPadding: false }).trimEnd();
   return `---\n${yaml}\n---\n${body.startsWith("\n") ? body : "\n" + body}`;
 }
 
-const ALWAYS_LIST = new Set(["labels"]);
-
-const KNOWN_KEYS = new Set([
-  "id", "title", "status", "priority", "assignee", "labels", "project", "workstream", "cycle", "parent",
-  "blocked_by", "estimate", "due", "links", "pr", "created", "updated", "created_by",
-  "completed_at", "claimed_by", "lease_until", "tags",
+/** Keys the issue model owns (current and legacy). Everything else goes to `extra`. */
+const ISSUE_KEYS = new Set([
+  "id", "title", "status", "important", "project", "week", "due", "labels", "agent", "links",
+  "claimed_by", "lease_until", "created", "updated", "created_by", "completed_at",
+  // legacy, folded into the fields above
+  "cycle", "priority", "workstream", "tags", "pr",
 ]);
+
+const PROJECT_KEYS = new Set(["name", "status", "parent", "target", "links", "workstream"]);
 
 const str = (v: unknown): string | undefined =>
   v === undefined || v === null || v === "" ? undefined : String(v);
@@ -72,19 +79,10 @@ const list = (v: unknown): string[] => {
   return String(v).split(",").map((s) => s.trim()).filter(Boolean);
 };
 
-function toPriority(v: unknown): Priority {
-  if (typeof v === "string") {
-    const s = v.toLowerCase().trim();
-    const named: Record<string, Priority> = { urgent: 1, high: 2, medium: 3, low: 4, none: 0 };
-    if (s in named) return named[s];
-  }
-  const n = Number(v);
-  return (n >= 0 && n <= 4 ? Math.round(n) : 0) as Priority;
-}
+const uniq = (xs: string[]) => xs.filter((v, i, a) => a.indexOf(v) === i);
 
 /** Normalise a date-ish frontmatter value (YAML may hand us a Date). */
-const isoish = (v: unknown): string | undefined =>
-  v instanceof Date ? v.toISOString() : str(v);
+const isoish = (v: unknown): string | undefined => (v instanceof Date ? v.toISOString() : str(v));
 
 /** A calendar day (YYYY-MM-DD), however YAML or a human wrote it. */
 const day = (v: unknown): string | undefined => {
@@ -92,6 +90,28 @@ const day = (v: unknown): string | undefined => {
   const s = str(v);
   return s && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : s;
 };
+
+/** Map any status name (including old configurable ones) onto the fixed workflow. */
+export function normaliseStatus(v: unknown): string {
+  const s = (str(v) ?? "Todo").toLowerCase().replace(/[-_]/g, " ").trim();
+  const exact = STATUSES.find((x) => x.name.toLowerCase() === s);
+  if (exact) return exact.name;
+  if (["backlog", "todo", "to do", "ready", "unstarted", "triage"].includes(s)) return "Todo";
+  if (["started", "doing", "wip", "active", "in progress", "progress"].includes(s)) return "In Progress";
+  if (["review", "in review", "reviewing", "pr"].includes(s)) return "In Review";
+  if (["done", "complete", "completed", "closed", "finished"].includes(s)) return "Done";
+  if (["canceled", "cancelled", "wontfix", "won't do", "dropped"].includes(s)) return "Canceled";
+  return "Todo";
+}
+
+/** Legacy numeric/word priorities: urgent and high become "important". */
+function legacyImportant(v: unknown): boolean {
+  if (v === undefined || v === null || v === "") return false;
+  const s = String(v).toLowerCase().trim();
+  return s === "1" || s === "2" || s === "urgent" || s === "high";
+}
+
+const bool = (v: unknown) => v === true || String(v).toLowerCase() === "true" || v === 1;
 
 const COMMENTS_HEADING = "## Comments";
 const ACTIVITY_HEADING = "## Activity";
@@ -109,7 +129,7 @@ export function parseIssue(text: string, path: string): Issue {
   const comIdx = findHeadingLine(lines, COMMENTS_HEADING, actIdx === -1 ? lines.length : actIdx);
   const descEnd = comIdx !== -1 ? comIdx : actIdx !== -1 ? actIdx : lines.length;
 
-  let descLines = lines.slice(0, descEnd);
+  const descLines = lines.slice(0, descEnd);
   // Drop leading blanks + an H1 title line.
   while (descLines.length && descLines[0].trim() === "") descLines.shift();
   let h1: string | undefined;
@@ -154,34 +174,36 @@ export function parseIssue(text: string, path: string): Issue {
   const number = Number(id.split("-").pop()) || 0;
 
   const extra: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(data)) if (!KNOWN_KEYS.has(k)) extra[k] = v;
+  for (const [k, v] of Object.entries(data)) if (!ISSUE_KEYS.has(k)) extra[k] = v;
 
-  const estimate = data.estimate === undefined || data.estimate === null || data.estimate === ""
-    ? undefined : Number(data.estimate);
+  // Legacy `assignee: agent:claude` means delegated; a human assignee is just kept.
+  let agent = str(data.agent)?.replace(/^agent:/, "");
+  const assignee = str(extra.assignee);
+  if (!agent && assignee?.startsWith("agent:")) {
+    agent = assignee.slice(6);
+    delete extra.assignee;
+  }
 
   return {
     id,
     number,
     title: h1 ?? str(data.title) ?? id,
-    status: str(data.status) ?? "Backlog",
-    priority: toPriority(data.priority),
-    assignee: str(data.assignee),
-    labels: [...list(data.labels), ...list(data.tags)].filter((v, i, a) => a.indexOf(v) === i),
-    project: str(data.project),
-    workstream: str(data.workstream),
-    cycle: str(data.cycle),
-    parent: str(data.parent),
-    blockedBy: list(data.blocked_by),
-    estimate: Number.isFinite(estimate) ? estimate : undefined,
+    status: normaliseStatus(data.status),
+    important: data.important !== undefined ? bool(data.important) : legacyImportant(data.priority),
+    // Legacy issues filed directly under a workstream: workstreams are projects now.
+    project: str(data.project) ?? str(data.workstream),
+    week: str(data.week) ?? str(data.cycle),
     due: day(data.due),
+    labels: uniq([...list(data.labels), ...list(data.tags)]),
+    agent,
     // `pr` is the pre-0.2 single-link field; fold it into links.
-    links: [...list(data.links), ...list(data.pr)].filter((v, i, a) => a.indexOf(v) === i),
+    links: uniq([...list(data.links), ...list(data.pr)]),
+    claimedBy: str(data.claimed_by),
+    leaseUntil: isoish(data.lease_until),
     created: isoish(data.created) ?? new Date(0).toISOString(),
     updated: isoish(data.updated) ?? isoish(data.created) ?? new Date(0).toISOString(),
     createdBy: str(data.created_by),
     completedAt: isoish(data.completed_at),
-    claimedBy: str(data.claimed_by),
-    leaseUntil: isoish(data.lease_until),
     description,
     comments,
     activity,
@@ -198,16 +220,12 @@ export function serializeIssue(issue: Issue): string {
     id: issue.id,
     title: issue.title,
     status: issue.status,
-    priority: issue.priority,
-    assignee: issue.assignee,
-    labels: issue.labels,
+    important: issue.important || undefined,
     project: issue.project,
-    workstream: issue.workstream,
-    cycle: issue.cycle,
+    week: issue.week,
     due: issue.due,
-    parent: issue.parent,
-    blocked_by: issue.blockedBy,
-    estimate: issue.estimate,
+    labels: issue.labels,
+    agent: issue.agent,
     links: issue.links,
     claimed_by: issue.claimedBy,
     lease_until: issue.leaseUntil,
@@ -223,9 +241,7 @@ export function serializeIssue(issue: Issue): string {
 
   if (issue.comments.length) {
     body += `\n${COMMENTS_HEADING}\n`;
-    for (const c of issue.comments) {
-      body += `\n### ${c.author} · ${c.at}\n${escapeCommentBody(c.body.trim())}\n`;
-    }
+    for (const c of issue.comments) body += `\n### ${c.author} · ${c.at}\n${escapeCommentBody(c.body.trim())}\n`;
   }
   if (issue.activity.length) {
     body += `\n${ACTIVITY_HEADING}\n\n`;
@@ -234,80 +250,60 @@ export function serializeIssue(issue: Issue): string {
   return joinFrontmatter(data, body);
 }
 
-function bodyWithTitle(body: string): { h1?: string; description: string } {
-  let description = body.trim();
-  const m = description.match(/^# (.+)\n?/);
-  if (!m) return { description };
-  return { h1: m[1].trim(), description: description.slice(m[0].length).trim() };
+function projectStatus(v: unknown): ProjectStatus {
+  const s = (str(v) ?? "active").toLowerCase();
+  if (s === "paused") return "paused";
+  if (["done", "completed", "canceled", "cancelled", "archived"].includes(s)) return "done";
+  return "active";
 }
 
-export const CONTEXT_HEADING = "## Context";
-
-/** Split a project or workstream body at its `## Context` heading. */
-function splitContext(body: string): { main: string; context: string } {
-  const lines = body.split(/\r?\n/);
-  const idx = lines.findIndex((l) => l.trim() === CONTEXT_HEADING);
-  if (idx === -1) return { main: body, context: "" };
-  return { main: lines.slice(0, idx).join("\n"), context: lines.slice(idx + 1).join("\n").trim() };
-}
-
+/**
+ * Project file: frontmatter (`name`, `status`, `parent`, `target`, `links`)
+ * and a free-form body. Everything below the `# Title` is the project's notes.
+ * Legacy `workstream:` is read as `parent:`.
+ */
 export function parseProject(text: string, path: string): Project {
   const { data, body } = splitFrontmatter(text);
   const slug = path.split("/").pop()!.replace(/\.md$/, "");
-  const { main, context } = splitContext(body);
-  const { h1, description } = bodyWithTitle(main);
+  let notes = body.trim();
+  let h1: string | undefined;
+  const m = notes.match(/^# (.+)(\r?\n|$)/);
+  if (m) {
+    h1 = m[1].trim();
+    notes = notes.slice(m[0].length).trim();
+  }
+  const extra: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data)) if (!PROJECT_KEYS.has(k)) extra[k] = v;
   return {
     slug,
     name: str(data.name) ?? h1 ?? slug,
-    status: (str(data.status) as Project["status"] | undefined) ?? "active",
-    workstream: str(data.workstream),
-    lead: str(data.lead),
+    status: projectStatus(data.status),
+    parent: str(data.parent) ?? str(data.workstream),
     target: day(data.target),
     links: list(data.links),
-    description,
-    context,
+    notes,
+    extra,
     path,
   };
 }
 
 export function serializeProject(p: Project): string {
   return joinFrontmatter(
-    { name: p.name, status: p.status, workstream: p.workstream, lead: p.lead, target: p.target, links: p.links },
-    bodyWithContext(p.name, p.description, p.context),
+    { name: p.name, status: p.status === "active" ? undefined : p.status, parent: p.parent, target: p.target, links: p.links, ...p.extra },
+    `# ${p.name}\n\n${p.notes.trim() ? p.notes.trim() + "\n" : ""}`,
   );
 }
 
-/**
- * Title, description, then `## Context`. The heading is always written so
- * there's an obvious place to dump notes when the file is opened in Obsidian.
- */
-function bodyWithContext(name: string, description?: string, context?: string): string {
-  const desc = description?.trim() ? description.trim() + "\n\n" : "";
-  const ctx = context?.trim() ? `\n${context.trim()}\n` : "";
-  return `# ${name}\n\n${desc}${CONTEXT_HEADING}\n${ctx}`;
+/** The first line of prose in a project's notes, for one-line summaries. */
+export function summaryOf(notes: string): string {
+  for (const line of notes.split("\n")) {
+    const t = line.trim();
+    if (t && !t.startsWith("#") && !t.startsWith("---")) return t.replace(/^[-*]\s+/, "");
+  }
+  return "";
 }
 
-export function parseWorkstream(text: string, path: string): Workstream {
-  const { data, body } = splitFrontmatter(text);
-  const slug = path.split("/").pop()!.replace(/\.md$/, "");
-  const { main, context } = splitContext(body);
-  const { h1, description } = bodyWithTitle(main);
-  return {
-    slug,
-    name: str(data.name) ?? h1 ?? slug,
-    status: (str(data.status) as Workstream["status"] | undefined) ?? "active",
-    links: list(data.links),
-    description,
-    context,
-    path,
-  };
-}
-
-export function serializeWorkstream(w: Workstream): string {
-  return joinFrontmatter({ name: w.name, status: w.status, links: w.links }, bodyWithContext(w.name, w.description, w.context));
-}
-
-/** Count `- [ ]` / `- [x]` checkboxes in the description (acceptance criteria). */
+/** Count `- [ ]` / `- [x]` checkboxes in the description. */
 export function checklistProgress(markdown: string): { done: number; total: number } {
   let done = 0;
   let total = 0;
