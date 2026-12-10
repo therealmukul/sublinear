@@ -13,6 +13,9 @@ import { agentMenu, dueMenu, labelMenu, projectMenu, PromptModal, statusMenu } f
 
 export const VIEW_TYPE = "sublinear-view";
 
+/** The parts of the state that count as "where you are" for back and forward. */
+const navKey = (s: { scope: string; weekOffset: number; selected?: string }) => `${s.scope}|${s.weekOffset}|${s.selected ?? ""}`;
+
 /** Where you are: a few fixed places, plus one page per project. */
 export type Scope = "inbox" | "activity" | "week" | "backlog" | "all" | `project:${string}`;
 
@@ -71,6 +74,8 @@ const LINK_ICONS: Record<string, string> = {
 export class SublinearView extends ItemView {
   state: ViewState = { scope: "week", weekOffset: 0, navCollapsed: false, activityMode: "review", activityWho: "all", layout: "list" };
   private activityLimit = 200;
+  /** Set after the first setState, so restoring a saved layout isn't recorded as navigation. */
+  private hydrated = false;
   private feedComp = new Component();
   private filter = "";
   /** Section keys toggled away from their default open/closed state. */
@@ -104,8 +109,20 @@ export class SublinearView extends ItemView {
     return { ...this.state };
   }
 
+  /**
+   * Obsidian calls this when the view opens, when a saved layout is restored,
+   * when we navigate (see `navigate`), and when the user goes back or forward
+   * (mouse buttons, ⌘[ / ⌘], the arrows in the tab header). Moving to another
+   * place or opening an issue is recorded in the pane's history, so back and
+   * forward step through Sublinear like they do through notes.
+   */
   async setState(state: Partial<ViewState>, result: { history: boolean }) {
+    const before = navKey(this.state);
+    const scopeBefore = this.state.scope;
     this.state = { ...this.state, ...state };
+    if (this.hydrated && navKey(this.state) !== before) result.history = true;
+    this.hydrated = true;
+    if (this.state.scope !== scopeBefore) this.filter = "";
     // Saved layouts from older versions may name views that no longer exist.
     if (!["inbox", "activity", "week", "backlog", "all"].includes(this.state.scope) && !this.state.scope?.startsWith("project:")) this.state.scope = "week";
     if (this.state.layout !== "board") this.state.layout = "list";
@@ -154,18 +171,45 @@ export class SublinearView extends ItemView {
     }, 60);
   }
 
+  /** Open (or close) an issue. Recorded in history, so Back closes it again. */
   select(id: string | undefined) {
-    this.state.selected = id;
-    this.render();
+    void this.navigate({ selected: id });
     if (!id) this.contentEl.focus();
   }
 
+  /** Go to another place. Recorded in history. */
   setScope(scope: Scope) {
-    if (scope === "week" && this.state.scope !== "week") this.state.weekOffset = 0;
-    this.state.scope = scope;
-    this.state.selected = undefined;
-    this.filter = "";
-    this.render();
+    void this.navigate({
+      scope,
+      selected: undefined,
+      weekOffset: scope === "week" && this.state.scope !== "week" ? 0 : this.state.weekOffset,
+    });
+  }
+
+  /** Go to a place and optionally open an issue there, as one history step. */
+  goTo(scope: Scope | undefined, selected?: string) {
+    const to = scope ?? this.state.scope;
+    return this.navigate({
+      scope: to,
+      selected,
+      weekOffset: to === "week" && this.state.scope !== "week" ? 0 : this.state.weekOffset,
+    });
+  }
+
+  /**
+   * Change where we are through Obsidian, which calls `setState` and records
+   * the previous place in the pane's back/forward history.
+   */
+  private async navigate(patch: Partial<ViewState>) {
+    const next = { ...this.state, ...patch };
+    if (navKey(next) === navKey(this.state)) return this.render();
+    if (this.leaf?.setViewState) {
+      await this.leaf.setViewState({ type: VIEW_TYPE, state: next as unknown as Record<string, unknown>, active: true });
+    } else {
+      // Not attached to a pane (tests): just apply it.
+      this.state = next;
+      this.render();
+    }
   }
 
   render() {
@@ -326,7 +370,7 @@ export class SublinearView extends ItemView {
       const btn = (icon: string, label: string, d: number) => {
         const b = wk.createEl("button", { cls: "tl-icon-btn clickable-icon", attr: { "aria-label": label } });
         setIcon(b, icon);
-        b.onclick = () => ((this.state.weekOffset = d === 0 ? 0 : this.state.weekOffset + d), this.render());
+        b.onclick = () => void this.navigate({ weekOffset: d === 0 ? 0 : this.state.weekOffset + d, selected: undefined });
       };
       btn("chevron-left", "Previous week", -1);
       wk.createSpan({ cls: "tl-muted tl-week-label", text: weekLabel(this.shownWeek()) });
@@ -711,7 +755,10 @@ export class SublinearView extends ItemView {
       t.createDiv({ text: `${unseen.length} agent change${unseen.length === 1 ? "" : "s"} to this project you haven't reviewed` });
       t.createDiv({ cls: "tl-muted", text: unseen.slice(0, 3).map((e) => `${displayName(e.actor)}: ${e.text}`).join(" · ").slice(0, 220) });
       const show = b.createEl("button", { text: "Review" });
-      show.onclick = () => ((this.state.activityMode = "review"), this.setScope("activity"));
+      show.onclick = () => {
+        this.state.activityMode = "review";
+        this.setScope("activity");
+      };
       const ok = b.createEl("button", { cls: "mod-cta", text: "Mark reviewed" });
       ok.onclick = () => this.mutate(() => ws.markReviewed([projectKey(p.slug)], this.plugin.me));
     }
