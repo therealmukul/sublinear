@@ -36,6 +36,11 @@ Capture & plan
   report [--standup] [--since 7d] [--ws w]   status update as markdown
   workstream add <name> [--slug s] [-d desc]
   project add <name> [--slug s] [--ws w] [--target date] [-d desc]
+  project|workstream show <slug> [--full] [--limit n]
+                                  description, links, context notes, open issues;
+                                  --full adds every issue with description + comments
+  project|workstream note <slug> "text"|-   append a dated note to its context space
+  project|workstream link <slug> <url> [--title t]   attach a doc/sheet/ticket (unlink removes)
 
 Doing the work (agents)
   next [--claim] [--ws w] [--project p] [--backlog] [--label l]
@@ -66,7 +71,7 @@ interface Parsed {
   multi: Record<string, string[]>;
 }
 
-const BOOL_FLAGS = new Set(["no-mcp", "no-global", "standup", "json", "mine", "all", "claim", "backlog", "force", "complete", "uncheck", "print", "help", "h"]);
+const BOOL_FLAGS = new Set(["full", "no-mcp", "no-global", "standup", "json", "mine", "all", "claim", "backlog", "force", "complete", "uncheck", "print", "help", "h"]);
 const ALIASES: Record<string, string> = { d: "description", desc: "description", p: "priority", s: "status", a: "assignee", l: "label", m: "mine", ws: "workstream" };
 
 function parseArgs(argv: string[]): Parsed {
@@ -304,6 +309,16 @@ async function main() {
     case "project":
     case "workstream": {
       const sub = pos.shift();
+      if (sub && ["show", "note", "link", "unlink"].includes(sub)) {
+        const target = pos.shift();
+        if (!target) throw new SublinearError(`Usage: sublinear ${cmd} ${sub} <slug>${sub === "note" ? ' "text"|-' : sub === "show" ? "" : " <url>"}${sub === "link" ? " [--title t]" : ""}`);
+        if (sub === "show") return call(`sublinear_${cmd}`, { [cmd]: target, full: !!flags.full, limit: num(flags.limit) });
+        if (sub === "note") return call("sublinear_add_context", { [cmd]: target, note: textArg(pos.join(" ") || "-") });
+        const url = pos.shift();
+        if (!url) throw new SublinearError(`Usage: sublinear ${cmd} ${sub} <slug> <url>`);
+        if (sub === "unlink") return call("sublinear_add_context", { [cmd]: target, remove_link: url });
+        return call("sublinear_add_context", { [cmd]: target, link: url, title: str(flags.title) ?? (pos.join(" ") || undefined) });
+      }
       if (sub !== "add") throw new SublinearError(`Usage: sublinear ${cmd} add <name> [--slug s]${cmd === "project" ? " [--ws w] [--target date]" : ""} [-d desc]`);
       const name = pos.join(" ") || str(flags.name);
       if (!name) throw new SublinearError(`${cmd} name required`);

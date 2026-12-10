@@ -16,8 +16,8 @@
  *   Sublinear/
  *     sublinear.json             config (key prefix, statuses, labels, agents…)
  *     issues/SL-12.md           one file per issue
- *     projects/stripe-v3.md     one file per project
- *     workstreams/payments.md   one file per workstream
+ *     projects/stripe-v3.md     one file per project (description, links, ## Context)
+ *     workstreams/payments.md   one file per workstream (description, links, ## Context)
  */
 
 export type StatusType = "backlog" | "unstarted" | "started" | "review" | "completed" | "canceled";
@@ -126,8 +126,14 @@ export interface Project {
   lead?: string;
   /** Target date, YYYY-MM-DD. */
   target?: string;
+  /** Docs, sheets, tickets, threads: bare URLs or `[Title](url)`. */
   links: string[];
   description: string;
+  /**
+   * Free-form context space: notes, pasted snippets, decisions, anything
+   * related to the project. Everything under `## Context` in the project file.
+   */
+  context: string;
   path: string;
 }
 
@@ -135,7 +141,11 @@ export interface Workstream {
   slug: string;
   name: string;
   status: "active" | "paused" | "archived";
+  /** Docs, dashboards, runbooks, channels: bare URLs or `[Title](url)`. */
+  links: string[];
   description: string;
+  /** Free-form context space: everything under `## Context` in the file. */
+  context: string;
   path: string;
 }
 

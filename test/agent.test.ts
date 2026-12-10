@@ -40,6 +40,31 @@ describe("sublinear CLI", () => {
     expect(out).toMatch(/\n  api\s+Stripe v3 {2}\[active, target 2027-03-31\]/);
   });
 
+  it("keeps a context space per project", () => {
+    tl(["project", "link", "api", "https://docs.google.com/spreadsheets/d/abc", "--title", "Rollout tracker"], "mukul");
+    tl(["project", "note", "api", "Decided: dual-write for two weeks. See [[Design]]."], "mukul");
+    const out = tl(["project", "show", "api"]);
+    expect(out).toContain("- Google Sheet: [Rollout tracker](https://docs.google.com/spreadsheets/d/abc)");
+    expect(out).toMatch(/### \d{4}-\d{2}-\d{2} · mukul\nDecided: dual-write/);
+    expect(out).toContain("### [[Design]] (Design.md)");
+    const file = fs.readFileSync(path.join(wsDir, "projects", "api.md"), "utf8");
+    expect(file).toContain("## Context");
+    tl(["project", "unlink", "api", "https://docs.google.com/spreadsheets/d/abc"], "mukul");
+    expect(JSON.parse(tl(["project", "show", "api", "--json"])).links).toEqual([]);
+
+    tl(["workstream", "link", "payments", "https://grafana.example.com/d/pay", "--title", "Payments dashboard"], "mukul");
+    tl(["workstream", "note", "payments", "On-call handoff is Mondays."], "mukul");
+    const wsOut = tl(["workstream", "show", "payments"]);
+    expect(wsOut).toContain("- Link: [Payments dashboard](https://grafana.example.com/d/pay)");
+    expect(wsOut).toContain("On-call handoff is Mondays.");
+    expect(wsOut).toContain("- **Projects:** Stripe v3 (api)");
+    const full = JSON.parse(tl(["project", "show", "api", "--full", "--json"]));
+    expect(full.markdown).toContain("## Issues (");
+    expect(full.issues.every((i: any) => "description" in i)).toBe(true);
+    expect(JSON.parse(tl(["project", "show", "api", "--json"])).issues.every((i: any) => !("description" in i))).toBe(true);
+    expect(() => tl(["call", "add_context", '{"project":"api","workstream":"payments","note":"x"}'])).toThrow(/exactly one/);
+  });
+
   it("plans a week and writes reports", () => {
     const a = JSON.parse(tl(["create", "Review RFC p2 +payments due:fri", "--json"], "mukul"));
     expect(a).toMatchObject({ workstream: "payments", project: null, cycle: null });

@@ -1,4 +1,5 @@
-import { cycleOf, parseDue, resolveCycle } from "./dates";
+import { cycleOf, parseDue, resolveCycle, ymd } from "./dates";
+import { formatLink, linkUrl } from "./links";
 import {
   checklistProgress,
   parseIssue,
@@ -675,17 +676,76 @@ export class Workspace {
     return this.persist(issue);
   }
 
-  async saveProject(p: Omit<Project, "path"> & { path?: string }): Promise<Project> {
+  async saveProject(p: Omit<Project, "path" | "context"> & { path?: string; context?: string }): Promise<Project> {
     await this.fs.mkdir(PROJECTS_DIR);
-    const full: Project = { ...p, path: p.path ?? `${PROJECTS_DIR}/${p.slug}.md` };
+    const full: Project = { ...p, context: p.context ?? "", path: p.path ?? `${PROJECTS_DIR}/${p.slug}.md` };
     await this.fs.write(full.path, serializeProject(full));
     this.projects.set(full.slug, full);
     return full;
   }
 
-  async saveWorkstream(w: Omit<Workstream, "path"> & { path?: string }): Promise<Workstream> {
+  /**
+   * Add to a project's context space: a dated note, a link (optionally
+   * titled), or remove a link. Re-reads the file first so edits made by hand
+   * in Obsidian a moment ago are never lost.
+   */
+  async addProjectContext(slug: string, add: ContextAddition, actor: string): Promise<Project> {
+    const key = this.resolveProject(slug);
+    const prev = this.projects.get(key)!;
+    const p = await this.reread(prev, parseProject);
+    return this.saveProject({ ...p, ...this.applyContext(key, p, add, actor) });
+  }
+
+  /** The same context space for a workstream. */
+  async addWorkstreamContext(slug: string, add: ContextAddition, actor: string): Promise<Workstream> {
+    const key = this.resolveWorkstream(slug);
+    const prev = this.workstreams.get(key)!;
+    const w = await this.reread(prev, parseWorkstream);
+    return this.saveWorkstream({ ...w, ...this.applyContext(key, w, add, actor) });
+  }
+
+  private async reread<T extends { path: string }>(prev: T, parse: (text: string, path: string) => T): Promise<T> {
+    try {
+      return parse(await this.fs.read(prev.path), prev.path);
+    } catch {
+      // File vanished or unreadable: fall back to what we have in memory.
+      return prev;
+    }
+  }
+
+  private applyContext(
+    key: string,
+    p: { links: string[]; context: string },
+    add: ContextAddition,
+    actor: string,
+  ): { links: string[]; context: string } {
+    const links = [...p.links];
+    if (add.removeLink) {
+      const url = linkUrl(add.removeLink);
+      const i = links.findIndex((l) => linkUrl(l) === url);
+      if (i === -1) throw new SublinearError(`${key} has no link ${url}`, "not_found");
+      links.splice(i, 1);
+    }
+    if (add.link?.trim()) {
+      const url = add.link.trim();
+      const i = links.findIndex((l) => linkUrl(l) === url);
+      const entry = formatLink(url, add.title);
+      if (i === -1) links.push(entry);
+      else if (add.title) links[i] = entry; // re-adding with a title renames it
+    }
+    let context = p.context;
+    if (add.note?.trim()) {
+      const entry = `### ${ymd(this.now())} · ${actor}\n${add.note.trim()}`;
+      context = context.trim() ? `${context.trim()}\n\n${entry}` : entry;
+    }
+    return { links, context };
+  }
+
+  async saveWorkstream(
+    w: Omit<Workstream, "path" | "context" | "links"> & { path?: string; context?: string; links?: string[] },
+  ): Promise<Workstream> {
     await this.fs.mkdir(WORKSTREAMS_DIR);
-    const full: Workstream = { ...w, path: w.path ?? `${WORKSTREAMS_DIR}/${w.slug}.md` };
+    const full: Workstream = { ...w, links: w.links ?? [], context: w.context ?? "", path: w.path ?? `${WORKSTREAMS_DIR}/${w.slug}.md` };
     await this.fs.write(full.path, serializeWorkstream(full));
     this.workstreams.set(full.slug, full);
     return full;
@@ -701,6 +761,14 @@ export class Workspace {
     }
     return out;
   }
+}
+
+/** What can be added to a project's or workstream's context space. */
+export interface ContextAddition {
+  note?: string;
+  link?: string;
+  title?: string;
+  removeLink?: string;
 }
 
 export function slugify(s: string, max = 48): string {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildContext } from "../src/core/context";
+import { buildContext, buildProjectContext, buildWorkstreamContext } from "../src/core/context";
+import { formatLink, linkKind, parseLink } from "../src/core/links";
 import { cycleOf, cycleStart, parseDue, parseSince, resolveCycle, ymd } from "../src/core/dates";
 import { checklistProgress, extractWikilinks, parseIssue, parseProject, parseWorkstream, serializeIssue, serializeProject, serializeWorkstream } from "../src/core/markdown";
 import { buildReport } from "../src/core/report";
@@ -289,6 +290,17 @@ describe("workstreams, projects and planning", () => {
     expect(parseProject(serializeProject(p), p.path)).toEqual(p);
     const w = parseWorkstream("---\nname: Payments\n---\n# Payments\n\nI own this.\n", "workstreams/payments.md");
     expect(parseWorkstream(serializeWorkstream(w), w.path)).toEqual(w);
+    expect(p.context).toBe("");
+    expect(serializeProject(p)).toContain("## Context");
+    const withCtx = parseProject(
+      '---\nname: Stripe v3\nlinks: ["[Cutover plan](https://docs.google.com/document/d/1)", https://jira/PAY-1]\n---\n# Stripe v3\n\nMove billing over.\n\n## Context\n\nKickoff notes.\n\n### 2026-12-08 · mukul\nUse the [[Design]] doc.\n',
+      "projects/stripe.md",
+    );
+    expect(withCtx).toMatchObject({ description: "Move billing over.", context: "Kickoff notes.\n\n### 2026-12-08 · mukul\nUse the [[Design]] doc." });
+    expect(parseProject(serializeProject(withCtx), withCtx.path)).toEqual(withCtx);
+    const wCtx = parseWorkstream("---\nname: On-call\nlinks: [https://grafana/d/1]\n---\n# On-call\n\nPager duty.\n\n## Context\n\nEscalate to #sre.\n", "workstreams/oncall.md");
+    expect(wCtx).toMatchObject({ links: ["https://grafana/d/1"], description: "Pager duty.", context: "Escalate to #sre." });
+    expect(parseWorkstream(serializeWorkstream(wCtx), wCtx.path)).toEqual(wCtx);
     const legacy = parseIssue("---\nid: SL-1\ntitle: Old\npr: https://x/pr/1\nlinks: [https://doc]\n---\n# Old\n", "issues/SL-1.md");
     expect(legacy.links).toEqual(["https://doc", "https://x/pr/1"]);
     expect(serializeIssue(legacy)).not.toContain("pr:");
@@ -345,6 +357,89 @@ describe("workstreams, projects and planning", () => {
     await ws.create({ title: "Pager follow-up", workstream: "payments", status: "In Progress" }, "mukul");
     expect(buildReport(ws, { since: "7d" }).markdown).toMatch(/### Stripe v3[\s\S]*### Other work\n\n- SL-3 Pager follow-up/);
     expect(buildReport(ws, { since: "7d", workstream: "team" }).markdown).not.toContain("Ship cutover");
+  });
+
+  it("parses titled links and recognises what they point at", () => {
+    expect(parseLink("[Capacity](https://docs.google.com/spreadsheets/d/x)")).toEqual({ url: "https://docs.google.com/spreadsheets/d/x", title: "Capacity", kind: "Google Sheet" });
+    expect(parseLink("https://github.com/a/b/pull/3")).toEqual({ url: "https://github.com/a/b/pull/3", title: undefined, kind: "GitHub PR" });
+    expect(linkKind("https://example.com")).toBe("Link");
+    expect(formatLink("https://x", "A [b]")).toBe("[A  b](https://x)");
+  });
+
+  it("keeps a context space per project that agents see", async () => {
+    const { ws, fs, c } = await planned();
+    await ws.addProjectContext("stripe", { link: "https://docs.google.com/document/d/1" }, "mukul");
+    await ws.addProjectContext("Stripe v3", { link: "https://docs.google.com/document/d/1", title: "Cutover plan" }, "mukul");
+    await ws.addProjectContext("stripe", { link: "https://docs.google.com/spreadsheets/d/2", title: "Capacity" }, "mukul");
+    await ws.addProjectContext("stripe", { note: "Kickoff: ship behind a flag." }, "mukul");
+    // A hand edit in Obsidian between agent calls survives the next append.
+    const path = ws.project("stripe")!.path;
+    await fs.write(path, (await fs.read(path)).replace("Kickoff:", "Kickoff (edited):"));
+    c.advance(86_400_000);
+    await ws.addProjectContext("stripe", { note: "Finance wants weekly updates.", removeLink: "https://docs.google.com/spreadsheets/d/2" }, "agent:claude");
+    await expect(ws.addProjectContext("stripe", { removeLink: "https://nope" }, "mukul")).rejects.toThrow(/no link/);
+
+    const p = ws.project("stripe")!;
+    expect(p.links).toEqual(["[Cutover plan](https://docs.google.com/document/d/1)"]);
+    expect(p.context).toMatch(/^### 2026-12-08 · mukul\nKickoff \(edited\): ship behind a flag\.\n\n### 2026-12-09 · agent:claude\nFinance wants weekly updates\.$/);
+    expect(parseProject(await fs.read(path), path)).toEqual(p);
+
+    const i = await ws.create({ title: "Write plan", project: "stripe" }, "mukul");
+    const md = await buildContext(ws, i.id);
+    expect(md).toContain("## Project context — Stripe v3");
+    expect(md).toContain("- Google Doc: Cutover plan — https://docs.google.com/document/d/1");
+    expect(md).toContain("Finance wants weekly updates.");
+    const full = await buildProjectContext(ws, "stripe");
+    expect(full).toContain("- Google Doc: [Cutover plan](https://docs.google.com/document/d/1)");
+    expect(full).toContain(`- ${i.id} [`);
+  });
+
+  it("keeps a context space per workstream that agents see", async () => {
+    const { ws, fs } = await planned();
+    await ws.addWorkstreamContext("Payments", { link: "https://docs.google.com/document/d/run", title: "Runbook" }, "mukul");
+    await ws.addWorkstreamContext("payments", { note: "Finance freeze starts Dec 15." }, "mukul");
+    const w = ws.workstream("payments")!;
+    expect(w.links).toEqual(["[Runbook](https://docs.google.com/document/d/run)"]);
+    expect(parseWorkstream(await fs.read(w.path), w.path)).toEqual(w);
+    // Re-saving the workstream (e.g. renaming it) keeps its context.
+    expect((await ws.saveWorkstream({ ...w, name: "Payments platform" })).context).toBe(w.context);
+
+    const i = await ws.create({ title: "Prep freeze", project: "stripe" }, "mukul");
+    const md = await buildContext(ws, i.id);
+    expect(md).toContain("## Workstream context — Payments platform");
+    expect(md).toContain("- Google Doc: Runbook — https://docs.google.com/document/d/run");
+    expect(md).toContain("Finance freeze starts Dec 15.");
+    const full = await buildWorkstreamContext(ws, "payments");
+    expect(full).toContain("sublinear workstream show payments --full");
+    expect(full).toContain("- **Projects:** Stripe v3 (stripe)");
+    expect(full).toContain(`- ${i.id} [`);
+  });
+
+  it("writes out every issue in full mode, open first, with a limit", async () => {
+    const { ws, c } = await planned();
+    const a = await ws.create({ title: "Write plan", project: "stripe", priority: 1, description: "Draft it.\n\n- [x] outline\n- [ ] rollout" }, "mukul");
+    await ws.comment(a.id, "Include rollback", "mukul");
+    const b = await ws.create({ title: "Spike webhooks", project: "stripe" }, "mukul");
+    c.advance(60_000);
+    await ws.update(b.id, { status: "Done" }, "mukul");
+    const d = await ws.create({ title: "Old idea", project: "stripe", blockedBy: [a.id] }, "mukul");
+
+    const short = await buildProjectContext(ws, "stripe");
+    expect(short).toContain("## Open issues (2 open · 1 done)");
+    expect(short).not.toContain("Spike webhooks");
+
+    const full = await buildProjectContext(ws, "stripe", { full: true });
+    expect(full).toContain("## Issues (2 open · 1 done · 0 canceled)");
+    expect(full).toMatch(new RegExp(`### ${a.id} · Write plan\\n\\nTodo · Urgent[^\\n]*\\nchecklist 1/2\\n\\nDraft it\\.`));
+    expect(full).toContain("- **mukul** · ");
+    expect(full).toContain(`blocked by ${a.id} ⛔`);
+    expect(full.indexOf(d.id)).toBeLessThan(full.indexOf("## Closed issues"));
+    expect(full).toMatch(new RegExp(`## Closed issues\\n\\n### ${b.id} · Spike webhooks\\n\\nDone · No priority · closed 2026-12-08`));
+
+    const capped = await buildProjectContext(ws, "stripe", { full: true, limit: 1 });
+    expect(capped).toContain(`### ${a.id}`);
+    expect(capped).not.toContain(`### ${d.id}`);
+    expect(capped).toContain("…and 2 more issues not shown");
   });
 
   it("puts workstream and project background in the agent context", async () => {

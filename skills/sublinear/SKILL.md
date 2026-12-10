@@ -20,6 +20,14 @@ behaviour, same names). The user sees every change live in Obsidian.
   workstream. Can be planned into a **week** (cycle, e.g. `2026-W50`) and
   have a **due date**. Has a status: Backlog → Todo → In Progress → In Review → Done.
 
+Each project and workstream also has a **context space**: links (Google Docs,
+Sheets, tickets, runbooks, dashboards, Slack threads) and free-form notes the
+user dumps there. Read it with `sublinear project show <slug>` or
+`sublinear workstream show <slug>` before planning or doing work there (issue
+briefs from `sublinear context` include both). Add `--full` (MCP: `full: true`)
+when you need the whole picture in one call, e.g. "catch me up on the Stripe
+project" or a project status write-up; it caps at 50 issues (`--limit n`).
+
 Run `sublinear projects` before filing anything so you use real slugs. If
 something clearly belongs to a new project or workstream, ask before creating one.
 
@@ -44,7 +52,20 @@ sublinear plan SL-12 --cycle next --due "next wed"
 sublinear report --standup          # done / doing / next / blocked since yesterday
 sublinear report --since 7d         # grouped by workstream → project
 sublinear report --since 7d --ws payments
+
+# "Save this doc / note for the Stripe project" — the context space
+sublinear project show stripe-v3                     # description, links, notes, open issues
+sublinear project show stripe-v3 --full              # + every issue (closed too) with description & comments
+sublinear project link stripe-v3 https://docs.google.com/… --title "Cutover plan"
+sublinear project note stripe-v3 "Decided: dual-write for two weeks (from today's sync)"
+sublinear project unlink stripe-v3 https://docs.google.com/…
+sublinear workstream link oncall https://grafana… --title "Pager dashboard"   # same for workstreams
+sublinear workstream note oncall "Escalate DB alerts to #sre-db"
 ```
+
+When the user shares a doc, sheet or decision about a project or workstream,
+offer to save it to that context space (the project if it's about one, else the
+workstream). Keep notes short and factual; don't rewrite what's there.
 
 Dates are forgiving: `today tomorrow fri "next mon" +3d +2w eow eom 12/15 2026-12-15`.
 Weeks: `this next last +2 2026-W50`. Quick-add tokens work in titles:
