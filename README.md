@@ -140,14 +140,16 @@ The sidebar has five places and your projects:
 - **Week:** *Today* (in progress, due or overdue), *This week* (what you planned), *Due this week, not
   planned* (with *Plan all*), *Carried over* from earlier weeks (with *Move all to this week*), and *Done*.
   Arrows step to next week or back. *Standup* and *Weekly report* write a note from your actual activity.
-- **Backlog:** open issues with no week, grouped by project.
-- **Everything:** every issue across all projects, by status, with closed ones collapsed at the bottom.
-- **Color by project:** in every view except a project's own page (Inbox, Activity, Week, Backlog, Everything),
+- **Everything:** every issue across all projects, by status, with closed ones collapsed at the bottom. Todo
+  is split into what's planned for a week and the **Backlog** (no week yet), so unplanned work lives here.
+- **Color by project:** in every view except a project's own page (Inbox, Activity, Week, Everything),
   the **Color by project** button in the header gives each project's cards and rows their own colour. Every
   active or paused project gets a different colour, however many you have; done projects stay plain.
-- **List or board:** every issue view (Week, Backlog, Everything, Inbox, a project) can be shown as a list or as
+- **List or board:** every issue view (Week, Everything, Inbox, a project) can be shown as a list or as
   a kanban board with a column per status (Todo, In Progress, In Review, Done). Drag a card to another column to
   change its status. Switch with the toggle in the header or `v`; your choice is remembered.
+- **Sidebar:** drag its right edge to make it wider or narrower (double-click the edge to reset). Click
+  *Projects* to fold the whole list away, or the arrow beside a project to fold its sub-projects.
 - **Projects:** a tree. A project page shows its target and progress, **link chips** (Google Docs and Sheets,
   Figma, tickets, PRs, Slack threads, each labelled by kind), its **notes**, cards for sub-projects, and its
   issues by status. Paste or drop a URL or some text onto the notes to save it; *Edit* opens the note itself.
@@ -160,7 +162,7 @@ The sidebar has five places and your projects:
   history, so the mouse back/forward buttons, `⌘[` / `⌘]` (`Ctrl+Alt+←/→` on Windows and Linux) and the arrows in
   the tab header step through them like they do through notes. Back from an open issue closes it.
 - **Quick add** in the create modal: `Review RFC #review +payments due:thu week:this !`.
-- **Keyboard:** `c` create · `j/k` move · `w` this week / back to backlog · `n` next week · `b` backlog ·
+- **Keyboard:** `c` create · `j/k` move · `w` this week / back to backlog · `n` next week · `b` back to backlog ·
   `u` due date · `i` important · `s` status · `p` project · `l` labels · `d` delegate to an agent ·
   `r` rename · `v` list/board · `/` filter · `↵` open note · `esc` close.
 - **Embeds:** a `sublinear` code block in any note (your daily note, a weekly review) renders a live list:
