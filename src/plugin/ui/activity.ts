@@ -23,6 +23,8 @@ export interface ActivityHost {
   mutate(fn: () => Promise<unknown>): void;
   /** Issues in display order, for j/k. */
   rows: Issue[];
+  /** A project's colour when "Color by project" is on. */
+  colorFor?(slug?: string): string | undefined;
 }
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -151,6 +153,8 @@ function card(host: ActivityHost, list: HTMLElement, events: FeedEvent[], comp: 
   const unseen = events.filter((e) => e.agent && !e.reviewed).length;
   const c = list.createDiv({ cls: "tl-feed-card" + (unseen ? " has-unreviewed" : "") + (first.issue && first.issue.id === host.selected ? " is-selected" : "") });
   const head = c.createDiv({ cls: "tl-feed-head" });
+  const color = host.colorFor?.(first.issue ? (ws.get(first.issue.id) ?? first.issue).project : first.project?.slug);
+  if (color) (c.addClass("has-proj-color"), c.style.setProperty("--tl-proj", color));
   if (first.issue) {
     const issue = ws.get(first.issue.id) ?? first.issue;
     host.rows.push(issue);
