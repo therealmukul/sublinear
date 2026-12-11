@@ -27,6 +27,28 @@ const BOARD_COLUMNS = ["Todo", "In Progress", "In Review", "Done"] as const;
 /** Done fills up fast; the board shows the most recent ones. */
 const BOARD_DONE_LIMIT = 30;
 
+/** Project colours for "Color by project": distinct in light and dark themes. */
+const PROJECT_COLORS = ["#5e6ad2", "#26b5ce", "#4cb782", "#f2994a", "#e5484d", "#d55fc9", "#e0b100", "#8b6cef", "#0f9d8f", "#b8865b"];
+
+/**
+ * A colour per project. Each project starts at a colour picked from its slug,
+ * so colours don't shift when other projects come and go, and moves to the
+ * next free one only if that's taken.
+ */
+export function projectColors(slugs: string[]): Map<string, string> {
+  const hash = (s: string) => [...s].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
+  const out = new Map<string, string>();
+  const used = new Set<number>();
+  for (const slug of [...slugs].sort()) {
+    let i = hash(slug) % PROJECT_COLORS.length;
+    for (let n = 0; n < PROJECT_COLORS.length && used.has(i); n++) i = (i + 1) % PROJECT_COLORS.length;
+    used.add(i);
+    if (used.size >= PROJECT_COLORS.length) used.clear();
+    out.set(slug, PROJECT_COLORS[i]);
+  }
+  return out;
+}
+
 interface ViewState {
   scope: Scope;
   /** Week shown in the Week view, relative to the current one. */
@@ -36,6 +58,8 @@ interface ViewState {
   activityMode: ActivityMode;
   activityWho: Who;
   layout: Layout;
+  /** Everything view: tint cards and rows with their project's colour. */
+  colorByProject: boolean;
 }
 
 interface Section {
@@ -72,7 +96,7 @@ const LINK_ICONS: Record<string, string> = {
 };
 
 export class SublinearView extends ItemView {
-  state: ViewState = { scope: "week", weekOffset: 0, navCollapsed: false, activityMode: "review", activityWho: "all", layout: "list" };
+  state: ViewState = { scope: "week", weekOffset: 0, navCollapsed: false, activityMode: "review", activityWho: "all", layout: "list", colorByProject: false };
   private activityLimit = 200;
   /** Set after the first setState, so restoring a saved layout isn't recorded as navigation. */
   private hydrated = false;
@@ -82,6 +106,7 @@ export class SublinearView extends ItemView {
   private toggled = new Set<string>();
   private notesOpen = new Set<string>();
   private rows: Issue[] = [];
+  private colors?: Map<string, string>;
   private detail!: IssueDetail;
   private navEl!: HTMLElement;
   private mainEl!: HTMLElement;
@@ -137,6 +162,7 @@ export class SublinearView extends ItemView {
     // Saved layouts from older versions may name views that no longer exist.
     if (!["inbox", "activity", "week", "backlog", "all"].includes(this.state.scope) && !this.state.scope?.startsWith("project:")) this.state.scope = "week";
     if (this.state.layout !== "board") this.state.layout = "list";
+    this.state.colorByProject = this.state.colorByProject === true;
     if (this.detail) this.render();
     return super.setState(state, result);
   }
@@ -391,6 +417,13 @@ export class SublinearView extends ItemView {
       if (this.state.weekOffset !== 0) btn("calendar-check", "Back to this week", 0);
     }
     head.createDiv({ cls: "tl-spacer" });
+    if (this.state.scope === "all") {
+      const on = this.state.colorByProject;
+      const cb = head.createEl("button", { cls: "tl-ghost tl-color-toggle" + (on ? " is-active" : ""), attr: { "aria-label": "Color by project", "aria-pressed": String(on) } });
+      setIcon(cb.createSpan(), "palette");
+      cb.createSpan({ text: "Color by project" });
+      cb.onclick = () => this.toggleProjectColors();
+    }
     if (this.state.scope !== "activity") {
       const seg = head.createDiv({ cls: "tl-seg tl-layout-toggle" });
       for (const [layout, icon, label] of [
@@ -428,6 +461,7 @@ export class SublinearView extends ItemView {
     content.empty();
     content.removeClass("is-board");
     this.rows = [];
+    this.colors = undefined;
     const slug = this.projectSlug();
     let sections: Section[];
     if (slug) {
@@ -445,6 +479,19 @@ export class SublinearView extends ItemView {
     }
     if (this.state.layout === "board") this.renderBoard(content, sections);
     else this.renderSections(content, sections);
+  }
+
+  toggleProjectColors() {
+    this.state.colorByProject = !this.state.colorByProject;
+    this.app.workspace.requestSaveLayout();
+    this.render();
+  }
+
+  /** The colour to tint an issue with, when "Color by project" is on here. */
+  private colorFor(issue: Issue): string | undefined {
+    if (this.state.scope !== "all" || !this.state.colorByProject || !issue.project) return;
+    this.colors ??= projectColors(this.ws.allProjects().map((p) => p.slug));
+    return this.colors.get(issue.project);
   }
 
   setLayout(layout: Layout) {
@@ -509,6 +556,7 @@ export class SublinearView extends ItemView {
     const live = ws.isLeaseActive(issue);
     const c = parent.createDiv({ cls: "tl-card" + (issue.id === this.state.selected ? " is-selected" : "") + (live ? " is-live" : "") });
     c.dataset.id = issue.id;
+    this.tint(c, issue);
     c.draggable = true;
     c.addEventListener("dragstart", (e) => {
       e.dataTransfer?.setData("text/x-sublinear-id", issue.id);
@@ -909,6 +957,7 @@ export class SublinearView extends ItemView {
     const live = ws.isLeaseActive(issue);
     const r = parent.createDiv({ cls: "tl-row" + (issue.id === this.state.selected ? " is-selected" : "") + (live ? " is-live" : "") });
     r.dataset.id = issue.id;
+    this.tint(r, issue);
     const st = r.createSpan({ cls: "tl-row-status" });
     statusIcon(st, ws.status(issue.status));
     st.onclick = (e) => (e.stopPropagation(), statusMenu(e, issue.status, (s) => this.set(issue, { status: s })));
@@ -937,6 +986,13 @@ export class SublinearView extends ItemView {
       else this.select(issue.id === this.state.selected ? undefined : issue.id);
     };
     r.oncontextmenu = (e) => (e.preventDefault(), this.rowMenu(issue, e));
+  }
+
+  private tint(el: HTMLElement, issue: Issue) {
+    const color = this.colorFor(issue);
+    if (!color) return;
+    el.addClass("has-proj-color");
+    el.style.setProperty("--tl-proj", color);
   }
 
   private projectPill(el: HTMLElement, issue: Issue) {
