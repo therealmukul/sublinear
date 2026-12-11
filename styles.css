@@ -89,7 +89,7 @@
 
 /* ───── nav ───── */
 .tl-nav {
-  width: 210px; flex-shrink: 0; display: flex; flex-direction: column; gap: 1px;
+  width: 210px; box-sizing: border-box; flex-shrink: 0; display: flex; flex-direction: column; gap: 1px;
   padding: 10px 8px; border-right: 1px solid var(--tl-border);
   background: var(--background-secondary); overflow-y: auto;
 }
@@ -118,6 +118,27 @@
 .tl-nav-add { cursor: pointer; display: inline-flex; opacity: 0.6; }
 .tl-nav-add:hover { opacity: 1; }
 .tl-nav-add svg { width: 13px; height: 13px; }
+.tl-nav-fold { display: inline-flex; width: 14px; flex-shrink: 0; margin-right: -4px; color: var(--text-faint); }
+.tl-nav-fold.clickable-icon { padding: 0; border-radius: 3px; }
+.tl-nav-fold.clickable-icon:hover { color: var(--text-normal); background: var(--tl-hover); }
+.tl-nav-fold svg { width: 13px; height: 13px; }
+.tl-nav-item.has-active-child { color: var(--text-normal); font-weight: 500; }
+.tl-nav-fold-head { cursor: pointer; user-select: none; }
+.tl-nav-fold-head:hover { color: var(--text-muted); }
+.tl-nav-section-label { display: inline-flex; align-items: center; gap: 4px; }
+.tl-nav-section-chev { display: inline-flex; opacity: 0; }
+.tl-nav-section-chev svg { width: 12px; height: 12px; }
+.tl-nav-fold-head:hover .tl-nav-section-chev, .tl-nav-fold-head:has(.lucide-chevron-right) .tl-nav-section-chev { opacity: 1; }
+/* Drag the sidebar's edge to resize it. */
+.tl-nav-resizer {
+  width: 7px; margin: 0 -4px 0 -3px; flex-shrink: 0; cursor: col-resize; z-index: 3; position: relative; touch-action: none;
+}
+.tl-nav-resizer::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: transparent; transition: background 0.1s;
+}
+.tl-nav-resizer:hover::after, .is-resizing-nav .tl-nav-resizer::after { background: var(--tl-accent); width: 2px; }
+.is-resizing-nav { cursor: col-resize; user-select: none; }
+.tl-nav-collapsed .tl-nav-resizer, .tl-onboarding-mode .tl-nav-resizer { display: none; }
 .tl-nav-foot { margin-top: 8px; border-top: 1px solid var(--tl-border); border-radius: 0; padding-top: 4px; height: 34px; }
 
 /* ───── main ───── */
@@ -300,7 +321,7 @@
   .tl-row-date, .tl-row-meta .tl-proj-pill, .tl-proj-cards, .tl-row-meta .tl-pill { display: none; }
 }
 @container tl (max-width: 700px) {
-  .tl-nav { display: none; }
+  .tl-nav, .tl-nav-resizer { display: none; }
   .tl-row-meta .tl-label { display: none; }
   .tl-filter { width: 120px; }
 }

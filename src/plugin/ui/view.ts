@@ -18,7 +18,7 @@ export const VIEW_TYPE = "sublinear-view";
 const navKey = (s: { scope: string; weekOffset: number; selected?: string }) => `${s.scope}|${s.weekOffset}|${s.selected ?? ""}`;
 
 /** Where you are: a few fixed places, plus one page per project. */
-export type Scope = "inbox" | "activity" | "week" | "backlog" | "all" | `project:${string}`;
+export type Scope = "inbox" | "activity" | "week" | "all" | `project:${string}`;
 
 /** How issue views lay out: rows grouped into sections, or a board with a column per status. */
 export type Layout = "list" | "board";
@@ -27,6 +27,9 @@ export type Layout = "list" | "board";
 const BOARD_COLUMNS = ["Todo", "In Progress", "In Review", "Done"] as const;
 /** Done fills up fast; the board shows the most recent ones. */
 const BOARD_DONE_LIMIT = 30;
+const NAV_WIDTH = 210;
+const NAV_MIN = 160;
+const NAV_MAX = 480;
 
 
 interface ViewState {
@@ -34,6 +37,12 @@ interface ViewState {
   /** Week shown in the Week view, relative to the current one. */
   weekOffset: number;
   navCollapsed: boolean;
+  /** Sidebar width in px; drag its edge to change, double-click to reset. */
+  navWidth: number;
+  /** The Projects list is folded away. */
+  projectsCollapsed: boolean;
+  /** Projects whose sub-projects are folded away. */
+  collapsedProjects: string[];
   selected?: string;
   activityMode: ActivityMode;
   activityWho: Who;
@@ -76,7 +85,7 @@ const LINK_ICONS: Record<string, string> = {
 };
 
 export class SublinearView extends ItemView {
-  state: ViewState = { scope: "week", weekOffset: 0, navCollapsed: false, activityMode: "review", activityWho: "all", layout: "list", colorByProject: false };
+  state: ViewState = { scope: "week", weekOffset: 0, navCollapsed: false, navWidth: NAV_WIDTH, projectsCollapsed: false, collapsedProjects: [], activityMode: "review", activityWho: "all", layout: "list", colorByProject: false };
   private activityLimit = 200;
   /** Set after the first setState, so restoring a saved layout isn't recorded as navigation. */
   private hydrated = false;
@@ -140,7 +149,13 @@ export class SublinearView extends ItemView {
     this.hydrated = true;
     if (this.state.scope !== scopeBefore) this.filter = "";
     // Saved layouts from older versions may name views that no longer exist.
-    if (!["inbox", "activity", "week", "backlog", "all"].includes(this.state.scope) && !this.state.scope?.startsWith("project:")) this.state.scope = "week";
+    // The Backlog view is gone: unplanned work is in Everything.
+    if ((this.state.scope as string) === "backlog") this.state.scope = "all";
+    if (!["inbox", "activity", "week", "all"].includes(this.state.scope) && !this.state.scope?.startsWith("project:")) this.state.scope = "week";
+    const w = Number(this.state.navWidth);
+    this.state.navWidth = Number.isFinite(w) ? Math.min(NAV_MAX, Math.max(NAV_MIN, w)) : NAV_WIDTH;
+    this.state.projectsCollapsed = this.state.projectsCollapsed === true;
+    if (!Array.isArray(this.state.collapsedProjects)) this.state.collapsedProjects = [];
     if (this.state.layout !== "board") this.state.layout = "list";
     this.state.colorByProject = this.state.colorByProject === true;
     if (this.detail) this.render();
@@ -154,6 +169,7 @@ export class SublinearView extends ItemView {
     root.empty();
     root.addClass("tl-root");
     this.navEl = root.createDiv({ cls: "tl-nav" });
+    this.makeResizer(root.createDiv({ cls: "tl-nav-resizer", attr: { "aria-label": "Drag to resize, double-click to reset" } }));
     this.mainEl = root.createDiv({ cls: "tl-main" });
     // The issue opens as a card centred over the view; click outside or Esc to close.
     const overlay = root.createDiv({ cls: "tl-detail-overlay" });
@@ -235,6 +251,7 @@ export class SublinearView extends ItemView {
     this.contentEl.toggleClass("tl-onboarding-mode", !this.plugin.ready);
     if (!this.plugin.ready) return this.renderOnboarding();
     this.contentEl.toggleClass("tl-nav-collapsed", this.state.navCollapsed);
+    this.navEl.style.width = `${this.state.navWidth}px`;
     this.renderNav();
     this.renderMain();
     const has = !!this.state.selected && !!this.plugin.ws.get(this.state.selected);
@@ -298,9 +315,20 @@ export class SublinearView extends ItemView {
     setIcon(newBtn, "square-pen");
     newBtn.onclick = () => this.plugin.openCreate(this.defaults());
 
-    const item = (scope: Scope, icon: string, label: string, count?: number, opts: { accent?: boolean; depth?: number; muted?: boolean } = {}) => {
+    const item = (scope: Scope, icon: string, label: string, count?: number, opts: { accent?: boolean; depth?: number; muted?: boolean; fold?: { open: boolean; toggle: () => void } | false } = {}) => {
       const el = nav.createDiv({ cls: "tl-nav-item" + (this.state.scope === scope ? " is-active" : "") + (opts.muted ? " is-muted" : "") });
       if (opts.depth) el.style.paddingLeft = `${8 + opts.depth * 14}px`;
+      // Projects get a fold arrow (or a blank of the same width, to keep names aligned).
+      if (opts.fold !== undefined) {
+        const chev = el.createSpan({ cls: "tl-nav-fold" });
+        if (opts.fold) {
+          const { open, toggle } = opts.fold;
+          setIcon(chev, open ? "chevron-down" : "chevron-right");
+          chev.addClass("clickable-icon");
+          chev.setAttr("aria-label", open ? "Collapse" : "Expand");
+          chev.onclick = (e) => (e.stopPropagation(), toggle());
+        }
+      }
       setIcon(el.createSpan({ cls: "tl-nav-icon" }), icon);
       el.createSpan({ cls: "tl-nav-label", text: label });
       if (count) el.createSpan({ cls: "tl-nav-count" + (opts.accent ? " is-accent" : ""), text: String(count) });
@@ -314,23 +342,31 @@ export class SublinearView extends ItemView {
     const today = ymd(ws.now());
     const overdue = ws.all().some((i) => !ws.isClosed(i) && i.due && i.due < today);
     item("week", "calendar-range", "Week", ws.query({ week: "this", statusType: ["todo", "doing", "review"] }).length, { accent: overdue });
-    item("backlog", "archive", "Backlog", ws.query({ backlog: true }).length);
     item("all", "layers", "Everything", ws.query({ statusType: ["todo", "doing", "review"] }).length);
 
-    const ph = nav.createDiv({ cls: "tl-nav-section tl-nav-section-row" });
-    ph.createSpan({ text: "Projects" });
+    const ph = nav.createDiv({ cls: "tl-nav-section tl-nav-section-row tl-nav-fold-head", attr: { "aria-label": this.state.projectsCollapsed ? "Show projects" : "Hide projects" } });
+    const phl = ph.createSpan({ cls: "tl-nav-section-label" });
+    phl.createSpan({ text: "Projects" });
+    setIcon(phl.createSpan({ cls: "tl-nav-section-chev" }), this.state.projectsCollapsed ? "chevron-right" : "chevron-down");
+    ph.onclick = () => this.setNav({ projectsCollapsed: !this.state.projectsCollapsed });
     const add = ph.createSpan({ cls: "tl-nav-add", attr: { "aria-label": "New project" } });
     setIcon(add, "plus");
-    add.onclick = () => this.plugin.newProject();
+    add.onclick = (e) => (e.stopPropagation(), this.plugin.newProject());
+    const folded = new Set(this.state.collapsedProjects);
+    const live = (slug?: string) => ws.children(slug).filter((c) => c.status !== "done");
     const walk = (parent: string | undefined, depth: number) => {
-      for (const p of ws.children(parent)) {
-        if (p.status === "done") continue;
-        item(`project:${p.slug}`, depth ? "corner-down-right" : "folder", p.name, ws.counts(p.slug).open, { depth, muted: p.status === "paused" });
-        walk(p.slug, depth + 1);
+      for (const p of live(parent)) {
+        const kids = live(p.slug).length > 0;
+        const open = !folded.has(p.slug);
+        const toggle = () => this.setNav({ collapsedProjects: open ? [...folded, p.slug] : [...folded].filter((s) => s !== p.slug) });
+        const el = item(`project:${p.slug}`, depth ? "corner-down-right" : "folder", p.name, ws.counts(p.slug).open, { depth, muted: p.status === "paused", fold: kids && { open, toggle } });
+        // A folded project still shows that you're somewhere inside it.
+        if (kids && !open && this.projectSlug() && ws.ancestors(this.projectSlug()!).some((a) => a.slug === p.slug)) el.addClass("has-active-child");
+        if (open) walk(p.slug, depth + 1);
       }
     };
-    walk(undefined, 0);
-    if (!ws.allProjects().length) {
+    if (!this.state.projectsCollapsed) walk(undefined, 0);
+    if (!ws.allProjects().length && !this.state.projectsCollapsed) {
       const e = nav.createDiv({ cls: "tl-nav-item is-muted" });
       setIcon(e.createSpan({ cls: "tl-nav-icon" }), "plus");
       e.createSpan({ cls: "tl-nav-label", text: "Add your first project" });
@@ -342,6 +378,44 @@ export class SublinearView extends ItemView {
     setIcon(foot.createSpan({ cls: "tl-nav-icon" }), "plug");
     foot.createSpan({ cls: "tl-nav-label", text: "Connect AI agents" });
     foot.onclick = () => this.plugin.openAgentSetup();
+  }
+
+  /** Change a sidebar preference: saved with the pane, not a history step. */
+  private setNav(patch: Partial<Pick<ViewState, "projectsCollapsed" | "collapsedProjects" | "navWidth">>) {
+    Object.assign(this.state, patch);
+    this.app.workspace.requestSaveLayout();
+    this.renderNav();
+  }
+
+  /** Drag the sidebar's right edge to resize it; double-click to reset. */
+  private makeResizer(handle: HTMLElement) {
+    this.registerDomEvent(handle, "pointerdown", (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = this.state.navWidth;
+      handle.setPointerCapture(e.pointerId);
+      this.contentEl.addClass("is-resizing-nav");
+      const move = (ev: PointerEvent) => {
+        this.state.navWidth = Math.round(Math.min(NAV_MAX, Math.max(NAV_MIN, startW + ev.clientX - startX)));
+        this.navEl.style.width = `${this.state.navWidth}px`;
+      };
+      const up = () => {
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", up);
+        handle.removeEventListener("pointercancel", up);
+        this.contentEl.removeClass("is-resizing-nav");
+        this.app.workspace.requestSaveLayout();
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", up);
+      handle.addEventListener("pointercancel", up);
+    });
+    this.registerDomEvent(handle, "dblclick", () => {
+      this.state.navWidth = NAV_WIDTH;
+      this.navEl.style.width = `${NAV_WIDTH}px`;
+      this.app.workspace.requestSaveLayout();
+    });
   }
 
   // ───────────────────────────── main ─────────────────────────────
@@ -370,7 +444,7 @@ export class SublinearView extends ItemView {
       const o = this.state.weekOffset;
       return o === 0 ? "This week" : o === 1 ? "Next week" : o === -1 ? "Last week" : weekLabel(this.shownWeek());
     }
-    return s === "inbox" ? "Inbox" : s === "activity" ? "Activity" : s === "all" ? "Everything" : "Backlog";
+    return s === "inbox" ? "Inbox" : s === "activity" ? "Activity" : "Everything";
   }
 
   private renderMain() {
@@ -451,7 +525,6 @@ export class SublinearView extends ItemView {
       sections = this.projectSections(p);
     } else if (this.state.scope === "activity") return this.renderActivityFeed(content);
     else if (this.state.scope === "inbox") sections = this.inboxSections();
-    else if (this.state.scope === "backlog") sections = this.backlogSections();
     else if (this.state.scope === "all") sections = this.allSections();
     else {
       this.renderWeekHead(content);
@@ -643,8 +716,7 @@ export class SublinearView extends ItemView {
     if (this.filter.trim()) return void e.createDiv({ text: "Nothing matches the filter." });
     const msg: Record<string, [string, string]> = {
       inbox: ["Nothing needs you right now.", "Work your agents finish, and questions they ask, show up here."],
-      week: ["Nothing planned for this week.", "Press C to add a task, plan from the Backlog with W, or ask your agent to plan your week."],
-      backlog: ["The backlog is empty.", "Issues without a week land here."],
+      week: ["Nothing planned for this week.", "Press C to add a task, plan from Everything with W, or ask your agent to plan your week."],
       all: ["No issues yet.", "Press C to add one, or ask your agent to set up your projects."],
     };
     const [a, b] = msg[this.state.scope] ?? ["No open issues in this project.", "Press C to add one."];
@@ -702,15 +774,6 @@ export class SublinearView extends ItemView {
     ];
   }
 
-  private backlogSections(): Section[] {
-    const ws = this.ws;
-    const items = ws.query({ backlog: true });
-    const roots = [...new Set(items.map((i) => ws.rootOf(i.project) ?? ""))].sort((a, b) =>
-      a === "" ? 1 : b === "" ? -1 : (ws.project(a)?.name ?? a).localeCompare(ws.project(b)?.name ?? b),
-    );
-    return roots.map((r) => ({ key: r || "none", title: r ? ws.project(r)?.name ?? r : "No project", items: items.filter((i) => (ws.rootOf(i.project) ?? "") === r) }));
-  }
-
   private inboxSections(): Section[] {
     const ws = this.ws;
     const { review, questions } = ws.needsYou(this.plugin.me);
@@ -744,7 +807,8 @@ export class SublinearView extends ItemView {
     return [
       { key: "doing", title: "In Progress", items: by("doing") },
       { key: "review", title: "In Review", items: by("review") },
-      { key: "todo", title: "Todo", items: by("todo"), hint: "planned and backlog" },
+      { key: "todo", title: "Todo", items: by("todo").filter((i) => !!i.week), hint: "planned for a week" },
+      { key: "backlog", title: "Backlog", items: by("todo").filter((i) => !i.week), hint: "no week yet" },
       { key: "closed", title: "Done and canceled", items: closed, collapsed: true },
     ];
   }
