@@ -1,4 +1,5 @@
 import { Component, ItemView, MarkdownRenderer, Menu, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
+import { projectColors } from "./colors";
 import { daysUntil, dueLabel, shiftWeek, weekEnd, weekLabel, weekOf, weekStart, ymd } from "../../core/dates";
 import { linkLabel, parseLink } from "../../core/links";
 import { summaryOf } from "../../core/markdown";
@@ -27,27 +28,6 @@ const BOARD_COLUMNS = ["Todo", "In Progress", "In Review", "Done"] as const;
 /** Done fills up fast; the board shows the most recent ones. */
 const BOARD_DONE_LIMIT = 30;
 
-/** Project colours for "Color by project": distinct in light and dark themes. */
-const PROJECT_COLORS = ["#5e6ad2", "#26b5ce", "#4cb782", "#f2994a", "#e5484d", "#d55fc9", "#e0b100", "#8b6cef", "#0f9d8f", "#b8865b"];
-
-/**
- * A colour per project. Each project starts at a colour picked from its slug,
- * so colours don't shift when other projects come and go, and moves to the
- * next free one only if that's taken.
- */
-export function projectColors(slugs: string[]): Map<string, string> {
-  const hash = (s: string) => [...s].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
-  const out = new Map<string, string>();
-  const used = new Set<number>();
-  for (const slug of [...slugs].sort()) {
-    let i = hash(slug) % PROJECT_COLORS.length;
-    for (let n = 0; n < PROJECT_COLORS.length && used.has(i); n++) i = (i + 1) % PROJECT_COLORS.length;
-    used.add(i);
-    if (used.size >= PROJECT_COLORS.length) used.clear();
-    out.set(slug, PROJECT_COLORS[i]);
-  }
-  return out;
-}
 
 interface ViewState {
   scope: Scope;
@@ -490,7 +470,8 @@ export class SublinearView extends ItemView {
   /** The colour to tint an issue with, when "Color by project" is on here. */
   private colorFor(issue: Issue): string | undefined {
     if (this.state.scope !== "all" || !this.state.colorByProject || !issue.project) return;
-    this.colors ??= projectColors(this.ws.allProjects().map((p) => p.slug));
+    // Done projects don't use up a colour; their issues stay plain.
+    this.colors ??= projectColors(this.ws.allProjects().filter((p) => p.status !== "done").map((p) => p.slug));
     return this.colors.get(issue.project);
   }
 
