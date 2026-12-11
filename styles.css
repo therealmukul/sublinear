@@ -488,7 +488,23 @@
 .tl-card-top .tl-row-id { width: auto; font-size: 11px; }
 .tl-card-title { font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
 .tl-card-foot .tl-due { min-width: 0; }
+/* Everything view: "Color by project" */
+.tl-color-toggle { display: inline-flex; align-items: center; gap: 5px; }
+.tl-color-toggle svg { width: 14px; height: 14px; }
+.tl-color-toggle.is-active { color: var(--text-normal); background: var(--background-modifier-active-hover); }
+.tl-card.has-proj-color {
+  border-left: 4px solid var(--tl-proj);
+  background: color-mix(in srgb, var(--tl-proj) 8%, var(--background-primary));
+}
+.tl-row.has-proj-color { box-shadow: inset 4px 0 0 var(--tl-proj); background: color-mix(in srgb, var(--tl-proj) 6%, transparent); }
+.tl-row.has-proj-color:hover { background: color-mix(in srgb, var(--tl-proj) 11%, transparent); }
+.tl-row.has-proj-color.is-selected { background: var(--background-modifier-active-hover); }
+.has-proj-color .tl-proj-pill {
+  color: var(--text-normal); font-weight: 500;
+  background: color-mix(in srgb, var(--tl-proj) 18%, transparent); border-color: color-mix(in srgb, var(--tl-proj) 50%, transparent);
+}
 @container tl (max-width: 700px) {
   .tl-layout-toggle span { display: none; }
+  .tl-color-toggle span:last-child { display: none; }
   .tl-detail-overlay { padding: 8px; }
 }
