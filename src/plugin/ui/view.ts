@@ -38,7 +38,7 @@ interface ViewState {
   activityMode: ActivityMode;
   activityWho: Who;
   layout: Layout;
-  /** Everything view: tint cards and rows with their project's colour. */
+  /** Tint cards and rows with their project's colour (every view but a project's own). */
   colorByProject: boolean;
 }
 
@@ -397,7 +397,7 @@ export class SublinearView extends ItemView {
       if (this.state.weekOffset !== 0) btn("calendar-check", "Back to this week", 0);
     }
     head.createDiv({ cls: "tl-spacer" });
-    if (this.state.scope === "all") {
+    if (this.colorable()) {
       const on = this.state.colorByProject;
       const cb = head.createEl("button", { cls: "tl-ghost tl-color-toggle" + (on ? " is-active" : ""), attr: { "aria-label": "Color by project", "aria-pressed": String(on) } });
       setIcon(cb.createSpan(), "palette");
@@ -467,12 +467,17 @@ export class SublinearView extends ItemView {
     this.render();
   }
 
-  /** The colour to tint an issue with, when "Color by project" is on here. */
-  private colorFor(issue: Issue): string | undefined {
-    if (this.state.scope !== "all" || !this.state.colorByProject || !issue.project) return;
+  /** Project colours make sense wherever issues from several projects mix: everywhere but a project's page. */
+  private colorable(): boolean {
+    return !this.projectSlug();
+  }
+
+  /** The colour to tint a project's issues with, when "Color by project" is on here. */
+  private colorFor(project?: string): string | undefined {
+    if (!project || !this.state.colorByProject || !this.colorable()) return;
     // Done projects don't use up a colour; their issues stay plain.
     this.colors ??= projectColors(this.ws.allProjects().filter((p) => p.status !== "done").map((p) => p.slug));
-    return this.colors.get(issue.project);
+    return this.colors.get(project);
   }
 
   setLayout(layout: Layout) {
@@ -593,6 +598,7 @@ export class SublinearView extends ItemView {
         selectIssue: (id) => view.select(id === view.state.selected ? undefined : id),
         openProject: (slug) => view.setScope(`project:${slug}`),
         mutate: (fn) => void view.mutate(fn),
+        colorFor: (slug) => view.colorFor(slug),
       },
       content,
       this.feedComp,
@@ -970,7 +976,7 @@ export class SublinearView extends ItemView {
   }
 
   private tint(el: HTMLElement, issue: Issue) {
-    const color = this.colorFor(issue);
+    const color = this.colorFor(issue.project);
     if (!color) return;
     el.addClass("has-proj-color");
     el.style.setProperty("--tl-proj", color);

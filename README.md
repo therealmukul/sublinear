@@ -141,8 +141,9 @@ The sidebar has five places and your projects:
   planned* (with *Plan all*), *Carried over* from earlier weeks (with *Move all to this week*), and *Done*.
   Arrows step to next week or back. *Standup* and *Weekly report* write a note from your actual activity.
 - **Backlog:** open issues with no week, grouped by project.
-- **Everything:** every issue across all projects, by status, with closed ones collapsed at the bottom. Turn on
-  **Color by project** in its header to give each project's cards and rows their own colour. Every
+- **Everything:** every issue across all projects, by status, with closed ones collapsed at the bottom.
+- **Color by project:** in every view except a project's own page (Inbox, Activity, Week, Backlog, Everything),
+  the **Color by project** button in the header gives each project's cards and rows their own colour. Every
   active or paused project gets a different colour, however many you have; done projects stay plain.
 - **List or board:** every issue view (Week, Backlog, Everything, Inbox, a project) can be shown as a list or as
   a kanban board with a column per status (Todo, In Progress, In Review, Done). Drag a card to another column to
